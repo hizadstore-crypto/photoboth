@@ -1,0 +1,726 @@
+package com.example.ui
+
+import android.app.PendingIntent
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.LensaBoothApplication
+import com.example.data.BoothRepository
+import com.example.data.local.BoothPhotoEntity
+import com.example.data.local.BoothSessionEntity
+import com.example.data.local.BoothSettings
+import com.example.data.local.BoothThemeEntity
+import com.example.data.model.AspectRatioPreset
+import com.example.data.model.CameraSource
+import com.example.data.model.FrameStylePreset
+import com.example.data.model.LogoPosition
+import com.example.data.model.OperationMode
+import com.example.data.model.PhotoFilter
+import com.example.data.model.PhotoStatus
+import com.example.data.model.PrintLayout
+import com.example.data.remote.DriveAuthOutcome
+import com.example.engine.A4PrintManager
+import com.example.engine.EmbeddedFtpServer
+import com.example.engine.FolderWatcherEngine
+import com.example.engine.FolderWatcherState
+import com.example.engine.FtpServerState
+import com.example.engine.NetworkMonitor
+import com.example.engine.NetworkStatus
+import com.example.engine.UsbCameraMonitor
+import com.example.engine.UsbCameraState
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.io.File
+
+data class SessionStats(
+    val total: Int = 0,
+    val uploaded: Int = 0,
+    val pending: Int = 0,
+    val failed: Int = 0
+)
+
+data class BoothUiState(
+    val activeSession: BoothSessionEntity? = null,
+    val allSessions: List<BoothSessionEntity> = emptyList(),
+    val themes: List<BoothThemeEntity> = emptyList(),
+    val activeTheme: BoothThemeEntity? = null,
+    val sessionPhotos: List<BoothPhotoEntity> = emptyList(),
+    val settings: BoothSettings = BoothSettings(),
+    val networkStatus: NetworkStatus = NetworkStatus(),
+    val ftpState: FtpServerState = FtpServerState(),
+    val folderState: FolderWatcherState = FolderWatcherState(),
+    val usbState: UsbCameraState = UsbCameraState(),
+    val stats: SessionStats = SessionStats(),
+    val isDriveTokenValid: Boolean = false,
+    val driveQuotaSummary: String = "",
+    val isDriveQuotaWarning: Boolean = false,
+    val availableStorageMb: Long = 1024L,
+    val isProcessingPhoto: Boolean = false,
+    val lastProcessingMs: Long = 0L,
+    val selectedFilter: PhotoFilter = PhotoFilter.NONE,
+    val isPrinterAvailable: Boolean = true
+) {
+    val isCameraReady: Boolean
+        get() = when (settings.cameraSource) {
+            CameraSource.TABLET_CAMERA -> true
+            CameraSource.WATCH_FOLDER -> folderState.isWatching
+            CameraSource.WIFI_FTP -> ftpState.isRunning
+            CameraSource.USB_OTG -> usbState.isConnected && usbState.hasPermission
+        }
+}
+
+sealed class BoothEvent {
+    data class OpenPreview(val photoId: Long) : BoothEvent()
+    data class OpenQrShare(val photoId: Long) : BoothEvent()
+    data class ShowMessage(val message: String) : BoothEvent()
+    data class LaunchDriveConsent(val pendingIntent: PendingIntent) : BoothEvent()
+}
+
+class BoothViewModel(
+    private val repository: BoothRepository,
+    private val printManager: A4PrintManager,
+    private val networkMonitor: NetworkMonitor,
+    private val folderWatcher: FolderWatcherEngine,
+    private val ftpServer: EmbeddedFtpServer,
+    private val usbCameraMonitor: UsbCameraMonitor
+) : ViewModel() {
+
+    private val intakeQueue = Channel<File>(capacity = Channel.UNLIMITED)
+
+    private val _events = MutableSharedFlow<BoothEvent>(extraBufferCapacity = 16)
+    val events: SharedFlow<BoothEvent> = _events.asSharedFlow()
+
+    private val _isProcessing = MutableStateFlow(false)
+    private val _lastProcessingMs = MutableStateFlow(0L)
+    private val _selectedFilter = MutableStateFlow(PhotoFilter.NONE)
+    private val _isDriveTokenValid = MutableStateFlow(repository.driveAuthManager.hasValidStoredToken())
+    private val _driveQuotaSummary = MutableStateFlow("")
+    private val _isDriveQuotaWarning = MutableStateFlow(false)
+    private val _storageMb = MutableStateFlow(repository.getAvailableStorageMb())
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private val sessionPhotosFlow = repository.activeSession.flatMapLatest { session ->
+        if (session != null) repository.observePhotosForSession(session.id) else flowOf(emptyList())
+    }
+
+    private val coreDataFlow = combine(
+        repository.activeSession,
+        repository.allSessions,
+        repository.allThemes,
+        sessionPhotosFlow,
+        repository.settingsFlow
+    ) { active, sessions, themes, photos, settings ->
+        CoreBundle(active, sessions, themes, photos, settings)
+    }
+
+    private val hardwareFlow = combine(
+        networkMonitor.status,
+        ftpServer.state,
+        folderWatcher.state,
+        usbCameraMonitor.state
+    ) { net, ftp, folder, usb ->
+        HardwareBundle(net, ftp, folder, usb)
+    }
+
+    private val runtimePart1 = combine(
+        _isProcessing,
+        _lastProcessingMs,
+        _selectedFilter,
+        _isDriveTokenValid
+    ) { isProcessing, lastMs, filter, driveValid ->
+        RuntimePart1(isProcessing, lastMs, filter, driveValid)
+    }
+
+    private val runtimePart2 = combine(
+        _driveQuotaSummary,
+        _isDriveQuotaWarning,
+        _storageMb
+    ) { quotaSummary, quotaWarn, storageMb ->
+        RuntimePart2(quotaSummary, quotaWarn, storageMb)
+    }
+
+    private val runtimeFlow = combine(runtimePart1, runtimePart2) { p1, p2 ->
+        RuntimeBundle(
+            isProcessing = p1.isProcessing,
+            lastMs = p1.lastMs,
+            filter = p1.filter,
+            driveValid = p1.driveValid,
+            quotaSummary = p2.quotaSummary,
+            quotaWarn = p2.quotaWarn,
+            storageMb = p2.storageMb
+        )
+    }
+
+    val uiState: StateFlow<BoothUiState> = combine(
+        coreDataFlow,
+        hardwareFlow,
+        runtimeFlow
+    ) { core, hw, rt ->
+        val activeTheme = core.themes.firstOrNull { it.id == core.activeSession?.activeThemeId }
+            ?: core.themes.firstOrNull()
+        val stats = SessionStats(
+            total = core.photos.size,
+            uploaded = core.photos.count { it.photoStatus == PhotoStatus.UPLOADED },
+            pending = core.photos.count {
+                it.photoStatus == PhotoStatus.WAITING_UPLOAD || it.photoStatus == PhotoStatus.UPLOADING
+            },
+            failed = core.photos.count { it.photoStatus == PhotoStatus.FAILED }
+        )
+        BoothUiState(
+            activeSession = core.activeSession,
+            allSessions = core.sessions,
+            themes = core.themes,
+            activeTheme = activeTheme,
+            sessionPhotos = core.photos,
+            settings = core.settings,
+            networkStatus = hw.net,
+            ftpState = hw.ftp,
+            folderState = hw.folder,
+            usbState = hw.usb,
+            stats = stats,
+            isDriveTokenValid = rt.driveValid,
+            driveQuotaSummary = rt.quotaSummary,
+            isDriveQuotaWarning = rt.quotaWarn,
+            availableStorageMb = rt.storageMb,
+            isProcessingPhoto = rt.isProcessing,
+            lastProcessingMs = rt.lastMs,
+            selectedFilter = rt.filter,
+            isPrinterAvailable = printManager.isPrintServiceAvailable()
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = BoothUiState()
+    )
+
+    init {
+        viewModelScope.launch {
+            repository.ensureSeeded()
+            refreshDriveStatus()
+        }
+        startSequentialIntakeProcessor()
+        observeSettingsForIntakeEngines()
+    }
+
+    private fun startSequentialIntakeProcessor() {
+        viewModelScope.launch {
+            for (file in intakeQueue) {
+                processSinglePhotoFile(file)
+            }
+        }
+    }
+
+    private fun observeSettingsForIntakeEngines() {
+        viewModelScope.launch {
+            repository.settingsFlow.collect { settings ->
+                when (settings.cameraSource) {
+                    CameraSource.TABLET_CAMERA -> {
+                        folderWatcher.stopWatching()
+                        ftpServer.stop()
+                        usbCameraMonitor.stopMonitoring()
+                    }
+                    CameraSource.WATCH_FOLDER -> {
+                        ftpServer.stop()
+                        usbCameraMonitor.stopMonitoring()
+                        folderWatcher.startWatching(
+                            treeUriString = settings.watchFolderUri,
+                            label = settings.watchFolderLabel
+                        ) { file ->
+                            intakeQueue.send(file)
+                        }
+                    }
+                    CameraSource.WIFI_FTP -> {
+                        folderWatcher.stopWatching()
+                        usbCameraMonitor.stopMonitoring()
+                        ftpServer.start(
+                            port = settings.ftpPort,
+                            username = settings.ftpUsername,
+                            password = settings.ftpPassword
+                        ) { file ->
+                            intakeQueue.send(file)
+                        }
+                    }
+                    CameraSource.USB_OTG -> {
+                        folderWatcher.stopWatching()
+                        ftpServer.stop()
+                        usbCameraMonitor.startMonitoring { file ->
+                            intakeQueue.send(file)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun observePhoto(photoId: Long) = repository.observePhotoById(photoId)
+
+    fun startSession(eventName: String, themeId: String) {
+        viewModelScope.launch {
+            repository.startNewSession(eventName, themeId)
+            _storageMb.value = repository.getAvailableStorageMb()
+            _events.emit(BoothEvent.ShowMessage("Sesi \"$eventName\" dimulai"))
+        }
+    }
+
+    fun selectTheme(themeId: String) {
+        viewModelScope.launch {
+            val session = uiState.value.activeSession ?: return@launch
+            repository.setActiveSessionTheme(session.id, themeId)
+            val theme = uiState.value.themes.firstOrNull { it.id == themeId }
+            if (theme != null) {
+                _selectedFilter.value = theme.defaultFilterEnum
+            }
+        }
+    }
+
+    fun setOperationMode(mode: OperationMode) {
+        viewModelScope.launch {
+            repository.settingsRepository.updateSettings { it.copy(operationMode = mode) }
+        }
+    }
+
+    fun setSelectedFilter(filter: PhotoFilter) {
+        _selectedFilter.value = filter
+    }
+
+    fun toggleFrontCamera() {
+        viewModelScope.launch {
+            repository.settingsRepository.updateSettings { it.copy(useFrontCamera = !it.useFrontCamera) }
+        }
+    }
+
+    fun submitCapturedPhotoFile(file: File) {
+        viewModelScope.launch {
+            intakeQueue.send(file)
+        }
+    }
+
+    fun importPhotoFromPicker(uri: Uri) {
+        viewModelScope.launch {
+            val copied = repository.copyUriToIncomingPhoto(uri)
+            if (copied != null) {
+                intakeQueue.send(copied)
+            } else {
+                _events.emit(BoothEvent.ShowMessage("Gagal membaca foto yang dipilih."))
+            }
+        }
+    }
+
+    private suspend fun processSinglePhotoFile(file: File) {
+        val state = uiState.value
+        val session = state.activeSession ?: run {
+            repository.ensureSeeded()
+            return
+        }
+        val theme = state.activeTheme ?: return
+        _isProcessing.value = true
+        val start = System.currentTimeMillis()
+        try {
+            val photo = repository.ingestAndProcessPhoto(
+                sourceFile = file,
+                session = session,
+                theme = theme,
+                filterOverride = _selectedFilter.value
+            )
+            _lastProcessingMs.value = System.currentTimeMillis() - start
+            _storageMb.value = repository.getAvailableStorageMb()
+            _events.emit(BoothEvent.OpenPreview(photo.id))
+        } catch (e: Exception) {
+            _events.emit(BoothEvent.ShowMessage("Gagal memproses foto: ${e.localizedMessage}"))
+        } finally {
+            _isProcessing.value = false
+        }
+    }
+
+    fun applyFilterOnPreview(photo: BoothPhotoEntity, filter: PhotoFilter) {
+        viewModelScope.launch {
+            val session = uiState.value.activeSession ?: return@launch
+            val theme = uiState.value.themes.firstOrNull { it.id == photo.themeId }
+                ?: uiState.value.activeTheme ?: return@launch
+            _isProcessing.value = true
+            try {
+                _selectedFilter.value = filter
+                repository.reprocessPhotoWithFilterOrTheme(photo, session, theme, filter)
+            } catch (e: Exception) {
+                _events.emit(BoothEvent.ShowMessage("Gagal menerapkan filter: ${e.localizedMessage}"))
+            } finally {
+                _isProcessing.value = false
+            }
+        }
+    }
+
+    fun applyThemeOnPreview(photo: BoothPhotoEntity, theme: BoothThemeEntity) {
+        viewModelScope.launch {
+            val session = uiState.value.activeSession ?: return@launch
+            _isProcessing.value = true
+            try {
+                repository.setActiveSessionTheme(session.id, theme.id)
+                val filter = runCatching { PhotoFilter.valueOf(photo.filterName) }.getOrDefault(theme.defaultFilterEnum)
+                repository.reprocessPhotoWithFilterOrTheme(photo, session, theme, filter)
+            } catch (e: Exception) {
+                _events.emit(BoothEvent.ShowMessage("Gagal mengganti bingkai: ${e.localizedMessage}"))
+            } finally {
+                _isProcessing.value = false
+            }
+        }
+    }
+
+    fun retakePhoto(photoId: Long) {
+        viewModelScope.launch {
+            val archive = uiState.value.settings.retakeArchivesOriginal
+            repository.handleRetakePhoto(photoId, archive)
+        }
+    }
+
+    fun confirmPhotoAndUpload(photo: BoothPhotoEntity) {
+        viewModelScope.launch {
+            repository.enqueuePhotoForUpload(photo.id)
+            if (uiState.value.settings.autoPrintEnabled) {
+                printSinglePhoto(photo)
+            }
+            _events.emit(BoothEvent.OpenQrShare(photo.id))
+        }
+    }
+
+    fun printSinglePhoto(photo: BoothPhotoEntity) {
+        val settings = uiState.value.settings
+        val file = File(photo.processedPath)
+        val result = printManager.printPhotosA4(
+            photoFiles = listOf(file),
+            layout = settings.printLayout,
+            showCutLines = settings.printCutLines,
+            jobName = "LensaBooth_Foto_${photo.sequenceNumber}"
+        )
+        viewModelScope.launch {
+            result.onSuccess {
+                repository.markPhotoPrinted(photo.id)
+                _events.emit(BoothEvent.ShowMessage("Dikirim ke layanan cetak A4 (${settings.printLayout.label})"))
+            }.onFailure { err ->
+                _events.emit(BoothEvent.ShowMessage("Cetak gagal: ${err.localizedMessage}. Foto tetap tersimpan aman."))
+            }
+        }
+    }
+
+    fun printBatchPhotos(photos: List<BoothPhotoEntity>) {
+        val settings = uiState.value.settings
+        val files = photos.map { File(it.processedPath) }.filter { it.exists() }
+        val result = printManager.printPhotosA4(
+            photoFiles = files,
+            layout = settings.printLayout,
+            showCutLines = settings.printCutLines,
+            jobName = "LensaBooth_Batch_${files.size}"
+        )
+        viewModelScope.launch {
+            result.onSuccess {
+                photos.forEach { repository.markPhotoPrinted(it.id) }
+                _events.emit(BoothEvent.ShowMessage("${files.size} foto dikirim ke cetak A4"))
+            }.onFailure { err ->
+                _events.emit(BoothEvent.ShowMessage("Gagal mencetak: ${err.localizedMessage}"))
+            }
+        }
+    }
+
+    fun retryAllFailedUploads() {
+        viewModelScope.launch {
+            val token = repository.driveAuthManager.getOrRefreshAccessToken()
+            if (token == null) {
+                _isDriveTokenValid.value = false
+                _events.emit(BoothEvent.ShowMessage("Silakan login Google Drive terlebih dahulu di Pengaturan."))
+                return@launch
+            }
+            _isDriveTokenValid.value = true
+            repository.retryAllFailedUploads()
+            _events.emit(BoothEvent.ShowMessage("Mengunggah ulang foto yang gagal..."))
+        }
+    }
+
+    fun retrySinglePhotoUpload(photoId: Long) {
+        viewModelScope.launch {
+            val token = repository.driveAuthManager.getOrRefreshAccessToken()
+            if (token == null) {
+                _isDriveTokenValid.value = false
+                _events.emit(BoothEvent.ShowMessage("Login Google Drive diperlukan untuk mengunggah."))
+                return@launch
+            }
+            _isDriveTokenValid.value = true
+            repository.enqueuePhotoForUpload(photoId)
+            _events.emit(BoothEvent.ShowMessage("Foto dimasukkan kembali ke antrean upload"))
+        }
+    }
+
+    fun deletePhoto(photoId: Long) {
+        viewModelScope.launch {
+            repository.deletePhoto(photoId)
+            _storageMb.value = repository.getAvailableStorageMb()
+        }
+    }
+
+    fun reconnectCameraSource() {
+        val settings = uiState.value.settings
+        when (settings.cameraSource) {
+            CameraSource.WATCH_FOLDER -> {
+                folderWatcher.startWatching(settings.watchFolderUri, settings.watchFolderLabel) { file ->
+                    intakeQueue.send(file)
+                }
+            }
+            CameraSource.WIFI_FTP -> {
+                ftpServer.start(settings.ftpPort, settings.ftpUsername, settings.ftpPassword) { file ->
+                    intakeQueue.send(file)
+                }
+            }
+            CameraSource.USB_OTG -> {
+                usbCameraMonitor.requestUsbPermission()
+            }
+            CameraSource.TABLET_CAMERA -> Unit
+        }
+        networkMonitor.refresh()
+    }
+
+    fun requestDriveSignIn() {
+        viewModelScope.launch {
+            when (val outcome = repository.driveAuthManager.requestDriveAuthorization()) {
+                is DriveAuthOutcome.Authorized -> {
+                    _isDriveTokenValid.value = true
+                    refreshDriveStatus()
+                    repository.retryAllFailedUploads()
+                    _events.emit(BoothEvent.ShowMessage("Google Drive berhasil terhubung!"))
+                }
+                is DriveAuthOutcome.ResolutionRequired -> {
+                    _events.emit(BoothEvent.LaunchDriveConsent(outcome.pendingIntent))
+                }
+                is DriveAuthOutcome.Error -> {
+                    _events.emit(BoothEvent.ShowMessage(outcome.message))
+                }
+            }
+        }
+    }
+
+    fun handleDriveAuthIntentResult(data: Intent?) {
+        viewModelScope.launch {
+            when (val outcome = repository.driveAuthManager.handleAuthorizationResultIntent(data)) {
+                is DriveAuthOutcome.Authorized -> {
+                    _isDriveTokenValid.value = true
+                    refreshDriveStatus()
+                    repository.retryAllFailedUploads()
+                    _events.emit(BoothEvent.ShowMessage("Login Google Drive berhasil!"))
+                }
+                is DriveAuthOutcome.Error -> {
+                    _events.emit(BoothEvent.ShowMessage(outcome.message))
+                }
+                is DriveAuthOutcome.ResolutionRequired -> Unit
+            }
+        }
+    }
+
+    fun disconnectDrive() {
+        viewModelScope.launch {
+            repository.driveAuthManager.clearAuthorization()
+            repository.settingsRepository.updateSettings {
+                it.copy(driveAccountEmail = "", driveAccountName = "")
+            }
+            _isDriveTokenValid.value = false
+            _driveQuotaSummary.value = ""
+            _isDriveQuotaWarning.value = false
+            _events.emit(BoothEvent.ShowMessage("Akun Google Drive diputuskan."))
+        }
+    }
+
+    fun refreshDriveStatus() {
+        viewModelScope.launch {
+            val hasStored = repository.driveAuthManager.hasValidStoredToken()
+            val token = if (hasStored) {
+                repository.driveAuthManager.getStoredTokenOrNull()
+            } else {
+                repository.driveAuthManager.getOrRefreshAccessToken()
+            }
+            val valid = !token.isNullOrBlank()
+            _isDriveTokenValid.value = valid
+            if (valid) {
+                repository.fetchDriveAccountInfo().onSuccess { info ->
+                    val usedGb = info.usageBytes / (1024.0 * 1024.0 * 1024.0)
+                    val limitGb = info.limitBytes / (1024.0 * 1024.0 * 1024.0)
+                    _driveQuotaSummary.value = if (info.limitBytes > 0L) {
+                        String.format("%.2f GB / %.1f GB terpakai", usedGb, limitGb)
+                    } else {
+                        "Kuota Drive tidak terbatas"
+                    }
+                    _isDriveQuotaWarning.value = info.isQuotaNearlyFull
+                }
+            }
+        }
+    }
+
+    fun updateSettings(transform: (BoothSettings) -> BoothSettings) {
+        viewModelScope.launch {
+            repository.settingsRepository.updateSettings(transform)
+        }
+    }
+
+    fun setWatchFolder(uri: Uri, displayName: String) {
+        viewModelScope.launch {
+            repository.settingsRepository.updateSettings {
+                it.copy(
+                    watchFolderUri = uri.toString(),
+                    watchFolderLabel = displayName,
+                    cameraSource = CameraSource.WATCH_FOLDER
+                )
+            }
+            _events.emit(BoothEvent.ShowMessage("Folder pantau diatur: $displayName"))
+        }
+    }
+
+    fun importSchoolLogo(uri: Uri) {
+        viewModelScope.launch {
+            val file = repository.copyUriToInternalAsset(uri, "school_logo")
+            if (file != null) {
+                repository.settingsRepository.updateSettings { it.copy(schoolLogoPath = file.absolutePath) }
+                _events.emit(BoothEvent.ShowMessage("Logo sekolah berhasil diperbarui"))
+            } else {
+                _events.emit(BoothEvent.ShowMessage("Gagal mengimpor logo sekolah"))
+            }
+        }
+    }
+
+    fun createCustomThemeFromPng(
+        name: String,
+        titleText: String,
+        subtitleText: String,
+        watermarkText: String,
+        aspectRatio: AspectRatioPreset,
+        logoPosition: LogoPosition,
+        defaultFilter: PhotoFilter,
+        framePngUri: Uri?,
+        logoUri: Uri?
+    ) {
+        viewModelScope.launch {
+            val frameFile = framePngUri?.let { repository.copyUriToInternalAsset(it, "frame_png") }
+            val logoFile = logoUri?.let { repository.copyUriToInternalAsset(it, "theme_logo") }
+            val newTheme = BoothThemeEntity(
+                id = "custom_${System.currentTimeMillis()}",
+                name = name.trim().ifBlank { "Tema Kustom Pameran" },
+                category = "Kustom",
+                stylePreset = if (frameFile != null) {
+                    FrameStylePreset.CUSTOM_PNG.name
+                } else {
+                    FrameStylePreset.CLASSIC_GALLERY.name
+                },
+                aspectRatio = aspectRatio.name,
+                primaryColorHex = "#12151C",
+                accentColorHex = "#F2B84B",
+                textColorHex = "#F7F5F0",
+                titleText = titleText.trim(),
+                subtitleText = subtitleText.trim(),
+                watermarkText = watermarkText.trim(),
+                framePngPath = frameFile?.absolutePath,
+                logoPath = logoFile?.absolutePath,
+                logoPosition = logoPosition.name,
+                defaultFilter = defaultFilter.name,
+                isCustom = true
+            )
+            repository.saveCustomTheme(newTheme)
+            uiState.value.activeSession?.let { repository.setActiveSessionTheme(it.id, newTheme.id) }
+            _events.emit(BoothEvent.ShowMessage("Tema \"${newTheme.name}\" disimpan & diaktifkan"))
+        }
+    }
+
+    fun updateThemeDetails(theme: BoothThemeEntity) {
+        viewModelScope.launch {
+            repository.updateTheme(theme)
+            _events.emit(BoothEvent.ShowMessage("Tema \"${theme.name}\" diperbarui"))
+        }
+    }
+
+    fun deleteCustomTheme(themeId: String) {
+        viewModelScope.launch {
+            repository.deleteCustomTheme(themeId)
+            _events.emit(BoothEvent.ShowMessage("Tema kustom dihapus"))
+        }
+    }
+
+    fun cleanUploadedLocalOriginals() {
+        viewModelScope.launch {
+            val removed = repository.cleanUploadedLocalOriginals()
+            _storageMb.value = repository.getAvailableStorageMb()
+            _events.emit(BoothEvent.ShowMessage("$removed foto asli yang sudah terunggah dibersihkan"))
+        }
+    }
+
+    fun purgeExpiredDrivePhotos() {
+        viewModelScope.launch {
+            val removed = repository.purgeExpiredDrivePhotosNow()
+            _events.emit(BoothEvent.ShowMessage("$removed foto kedaluwarsa dihapus dari Google Drive"))
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        folderWatcher.stopWatching()
+        ftpServer.stop()
+        usbCameraMonitor.stopMonitoring()
+    }
+
+    private data class CoreBundle(
+        val activeSession: BoothSessionEntity?,
+        val sessions: List<BoothSessionEntity>,
+        val themes: List<BoothThemeEntity>,
+        val photos: List<BoothPhotoEntity>,
+        val settings: BoothSettings
+    )
+
+    private data class HardwareBundle(
+        val net: NetworkStatus,
+        val ftp: FtpServerState,
+        val folder: FolderWatcherState,
+        val usb: UsbCameraState
+    )
+
+    private data class RuntimePart1(
+        val isProcessing: Boolean,
+        val lastMs: Long,
+        val filter: PhotoFilter,
+        val driveValid: Boolean
+    )
+
+    private data class RuntimePart2(
+        val quotaSummary: String,
+        val quotaWarn: Boolean,
+        val storageMb: Long
+    )
+
+    private data class RuntimeBundle(
+        val isProcessing: Boolean,
+        val lastMs: Long,
+        val filter: PhotoFilter,
+        val driveValid: Boolean,
+        val quotaSummary: String,
+        val quotaWarn: Boolean,
+        val storageMb: Long
+    )
+
+    class Factory(private val app: LensaBoothApplication) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return BoothViewModel(
+                repository = app.repository,
+                printManager = app.printManager,
+                networkMonitor = app.networkMonitor,
+                folderWatcher = app.folderWatcherEngine,
+                ftpServer = app.ftpServer,
+                usbCameraMonitor = app.usbCameraMonitor
+            ) as T
+        }
+    }
+}

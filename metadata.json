@@ -1,0 +1,8 @@
+{
+  "name": "Remix LensaBooth",
+  "description": "Aplikasi photobooth Android native untuk pameran fotografi sekolah dengan bingkai otomatis, antrean unggah Google Drive, QR code unduh, dan cetak A4.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

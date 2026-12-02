@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="booth_originals" path="originals/" />
+    <files-path name="booth_processed" path="processed/" />
+    <files-path name="booth_frames" path="frames/" />
+    <files-path name="booth_incoming" path="incoming/" />
+    <cache-path name="booth_cache" path="." />
+</paths>

@@ -1,0 +1,77 @@
+<resources>
+    <string name="app_name">LensaBooth</string>
+    <string name="google_oauth_web_client_id" translatable="false">831722477124-o25nndj6bhojjhq1s1n30m7f93i0n5dh.apps.googleusercontent.com</string>
+
+    <!-- Navigation -->
+    <string name="nav_home">Beranda</string>
+    <string name="nav_booth">Booth</string>
+    <string name="nav_gallery">Galeri</string>
+    <string name="nav_slideshow">Tayang</string>
+    <string name="nav_themes">Tema</string>
+    <string name="nav_settings">Pengaturan</string>
+
+    <!-- Home / Session -->
+    <string name="home_subtitle">Photobooth Pameran Fotografi Sekolah</string>
+    <string name="home_session_name_label">Nama Sesi Pameran</string>
+    <string name="home_start_session">Mulai Sesi Photobooth</string>
+    <string name="home_continue_session">Lanjutkan Sesi Aktif</string>
+    <string name="home_mode_operator">Mode Operator</string>
+    <string name="home_mode_operator_desc">Kontrol penuh panitia: jepret, pilih filter, cetak &amp; kelola antrean</string>
+    <string name="home_mode_self_service">Mode Mandiri</string>
+    <string name="home_mode_self_service_desc">Pengunjung potret sendiri dengan tombol besar &amp; hitung mundur otomatis</string>
+    <string name="home_privacy_notice">Pemberitahuan Privasi: Foto yang diambil di booth ini diunggah ke Google Drive sekolah dan dibagikan lewat tautan QR khusus per foto.</string>
+
+    <!-- Status -->
+    <string name="status_camera_connected">Kamera Siap</string>
+    <string name="status_camera_disconnected">Kamera Terputus</string>
+    <string name="status_online">Internet Online</string>
+    <string name="status_offline">Mode Offline (Antre Lokal)</string>
+    <string name="status_drive_connected">Drive Terhubung</string>
+    <string name="status_drive_not_connected">Drive Belum Login</string>
+    <string name="status_waiting">Menunggu</string>
+    <string name="status_uploading">Mengunggah</string>
+    <string name="status_completed">Selesai</string>
+    <string name="status_failed">Gagal</string>
+
+    <!-- Booth / Capture -->
+    <string name="booth_shutter_button">Potret Sekarang</string>
+    <string name="booth_self_service_tap">Sentuh untuk Mulai Berpose</string>
+    <string name="booth_import_photo">Impor Foto</string>
+    <string name="booth_camera_permission_title">Izin Kamera Diperlukan</string>
+    <string name="booth_camera_permission_desc">Berikan izin kamera agar mode Kamera Tablet dapat menampilkan live view dan mengambil foto pengunjung.</string>
+    <string name="booth_grant_permission">Berikan Izin Kamera</string>
+    <string name="booth_reconnect_camera">Sambung Ulang Kamera</string>
+
+    <!-- Preview -->
+    <string name="preview_title">Preview Hasil Berframe</string>
+    <string name="preview_retake">Ulangi</string>
+    <string name="preview_continue">Lanjut &amp; QR</string>
+    <string name="preview_print">Cetak A4</string>
+
+    <!-- QR Share -->
+    <string name="qr_title">Pindai QR untuk Unduh Foto</string>
+    <string name="qr_subtitle">Tautan hanya membuka foto ini saja, bukan seluruh folder pameran.</string>
+    <string name="qr_next_photo">Foto Berikutnya</string>
+    <string name="qr_send_later">Kirim Nanti &amp; Lanjut</string>
+    <string name="qr_share_link">Bagikan Tautan</string>
+    <string name="qr_print_again">Cetak A4</string>
+
+    <!-- Gallery & Slideshow -->
+    <string name="gallery_title">Galeri Sesi</string>
+    <string name="gallery_empty">Belum ada foto pada sesi ini. Mulai sesi photobooth untuk memotret pengunjung.</string>
+    <string name="gallery_retry_failed">Unggah Ulang Gagal</string>
+    <string name="slideshow_title">Layar Tayang Pameran</string>
+    <string name="slideshow_empty">Belum ada foto berframe untuk ditayangkan di proyektor.</string>
+
+    <!-- Themes -->
+    <string name="themes_title">Pengelola Tema &amp; Bingkai</string>
+    <string name="themes_import_frame">Impor Frame PNG</string>
+    <string name="themes_import_logo">Impor Logo Sekolah</string>
+
+    <!-- Settings & PIN -->
+    <string name="settings_title">Pengaturan Admin</string>
+    <string name="pin_lock_title">Masukkan PIN Pengaturan</string>
+    <string name="pin_lock_hint">PIN standar: 1234</string>
+    <string name="pin_lock_wrong">PIN salah. Silakan coba lagi.</string>
+    <string name="pin_unlock_button">Buka Pengaturan</string>
+</resources>
