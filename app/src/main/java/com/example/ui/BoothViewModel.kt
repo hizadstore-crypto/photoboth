@@ -13,6 +13,7 @@ import com.example.data.local.BoothPhotoEntity
 import com.example.data.local.BoothSessionEntity
 import com.example.data.local.BoothSettings
 import com.example.data.local.BoothThemeEntity
+import com.example.data.local.TemplateSlot
 import com.example.data.model.AspectRatioPreset
 import com.example.data.model.CameraSource
 import com.example.data.model.FrameStylePreset
@@ -29,6 +30,9 @@ import com.example.engine.FolderWatcherState
 import com.example.engine.FtpServerState
 import com.example.engine.NetworkMonitor
 import com.example.engine.NetworkStatus
+import com.example.engine.RemoteShutterServer
+import com.example.engine.RemoteShutterState
+import com.example.engine.RemoteStatusSnapshot
 import com.example.engine.UsbCameraMonitor
 import com.example.engine.UsbCameraState
 import kotlinx.coroutines.channels.Channel
@@ -64,6 +68,8 @@ data class BoothUiState(
     val ftpState: FtpServerState = FtpServerState(),
     val folderState: FolderWatcherState = FolderWatcherState(),
     val usbState: UsbCameraState = UsbCameraState(),
+    val remoteShutterState: RemoteShutterState = RemoteShutterState(),
+    val pendingMultiPosePaths: List<String> = emptyList(),
     val stats: SessionStats = SessionStats(),
     val isDriveTokenValid: Boolean = false,
     val driveQuotaSummary: String = "",
@@ -90,6 +96,7 @@ sealed class BoothEvent {
     data class OpenQrShare(val photoId: Long) : BoothEvent()
     data class ShowMessage(val message: String) : BoothEvent()
     data class LaunchDriveConsent(val pendingIntent: PendingIntent) : BoothEvent()
+    data class TriggerShutterFromRemote(val sourceLabel: String) : BoothEvent()
     data class LaunchPrint(
         val photoIds: List<Long>,
         val photoFiles: List<File>,
@@ -106,7 +113,8 @@ class BoothViewModel(
     private val networkMonitor: NetworkMonitor,
     private val folderWatcher: FolderWatcherEngine,
     private val ftpServer: EmbeddedFtpServer,
-    private val usbCameraMonitor: UsbCameraMonitor
+    private val usbCameraMonitor: UsbCameraMonitor,
+    private val remoteShutterServer: RemoteShutterServer
 ) : ViewModel() {
 
     private val intakeQueue = Channel<File>(capacity = Channel.UNLIMITED)
@@ -121,6 +129,11 @@ class BoothViewModel(
     private val _driveQuotaSummary = MutableStateFlow("")
     private val _isDriveQuotaWarning = MutableStateFlow(false)
     private val _storageMb = MutableStateFlow(repository.getAvailableStorageMb())
+    private val _pendingMultiPoseFiles = MutableStateFlow<List<File>>(emptyList())
+    @Volatile
+    private var isOnBoothScreen: Boolean = false
+    private var lastRemoteEnabled: Boolean? = null
+    private var lastRemotePort: Int? = null
     private val appPackageName: String = repository.driveAuthManager.getPackageName()
     private val appSigningSha1: String = repository.driveAuthManager.getAppSigningSha1()
 
@@ -143,9 +156,10 @@ class BoothViewModel(
         networkMonitor.status,
         ftpServer.state,
         folderWatcher.state,
-        usbCameraMonitor.state
-    ) { net, ftp, folder, usb ->
-        HardwareBundle(net, ftp, folder, usb)
+        usbCameraMonitor.state,
+        remoteShutterServer.state
+    ) { net, ftp, folder, usb, remote ->
+        HardwareBundle(net, ftp, folder, usb, remote)
     }
 
     private val runtimePart1 = combine(
@@ -160,9 +174,10 @@ class BoothViewModel(
     private val runtimePart2 = combine(
         _driveQuotaSummary,
         _isDriveQuotaWarning,
-        _storageMb
-    ) { quotaSummary, quotaWarn, storageMb ->
-        RuntimePart2(quotaSummary, quotaWarn, storageMb)
+        _storageMb,
+        _pendingMultiPoseFiles
+    ) { quotaSummary, quotaWarn, storageMb, pendingFiles ->
+        RuntimePart2(quotaSummary, quotaWarn, storageMb, pendingFiles.map { it.absolutePath })
     }
 
     private val runtimeFlow = combine(runtimePart1, runtimePart2) { p1, p2 ->
@@ -173,7 +188,8 @@ class BoothViewModel(
             driveValid = p1.driveValid,
             quotaSummary = p2.quotaSummary,
             quotaWarn = p2.quotaWarn,
-            storageMb = p2.storageMb
+            storageMb = p2.storageMb,
+            pendingMultiPosePaths = p2.pendingMultiPosePaths
         )
     }
 
@@ -203,6 +219,8 @@ class BoothViewModel(
             ftpState = hw.ftp,
             folderState = hw.folder,
             usbState = hw.usb,
+            remoteShutterState = hw.remote,
+            pendingMultiPosePaths = rt.pendingMultiPosePaths,
             stats = stats,
             isDriveTokenValid = rt.driveValid,
             driveQuotaSummary = rt.quotaSummary,
@@ -276,14 +294,63 @@ class BoothViewModel(
                         }
                     }
                 }
+
+                // Manage Wi-Fi Remote Shutter server lifecycle
+                if (lastRemoteEnabled != settings.remoteShutterEnabled || lastRemotePort != settings.remoteShutterPort) {
+                    lastRemoteEnabled = settings.remoteShutterEnabled
+                    lastRemotePort = settings.remoteShutterPort
+                    if (settings.remoteShutterEnabled) {
+                        remoteShutterServer.start(
+                            port = settings.remoteShutterPort,
+                            statusProvider = {
+                                val st = uiState.value
+                                RemoteStatusSnapshot(
+                                    ready = isOnBoothScreen && !st.isProcessingPhoto,
+                                    eventName = st.activeSession?.eventName ?: "LensaBooth",
+                                    themeName = st.activeTheme?.name.orEmpty(),
+                                    poseCount = st.activeTheme?.requiredPoseCount ?: 1,
+                                    totalPhotos = st.stats.total,
+                                    isProcessing = st.isProcessingPhoto
+                                )
+                            },
+                            onRemoteTrigger = {
+                                _events.emit(BoothEvent.TriggerShutterFromRemote("Wi-Fi Remote"))
+                            }
+                        )
+                    } else {
+                        remoteShutterServer.stop()
+                    }
+                }
             }
         }
+    }
+
+    fun setOnBoothScreen(active: Boolean) {
+        isOnBoothScreen = active
+    }
+
+    fun onHardwareShutterKey(): Boolean {
+        val state = uiState.value
+        if (!isOnBoothScreen || !state.settings.bluetoothVolumeShutterEnabled) return false
+        _events.tryEmit(BoothEvent.TriggerShutterFromRemote("Bluetooth / Tombol Volume"))
+        return true
+    }
+
+    fun toggleRemoteShutter(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.settingsRepository.updateSettings { it.copy(remoteShutterEnabled = enabled) }
+        }
+    }
+
+    fun regenerateRemoteShutterToken() {
+        remoteShutterServer.regenerateToken()
     }
 
     fun observePhoto(photoId: Long) = repository.observePhotoById(photoId)
 
     fun startSession(eventName: String, themeId: String) {
         viewModelScope.launch {
+            _pendingMultiPoseFiles.value = emptyList()
             repository.startNewSession(eventName, themeId)
             _storageMb.value = repository.getAvailableStorageMb()
             _events.emit(BoothEvent.ShowMessage("Sesi \"$eventName\" dimulai"))
@@ -292,6 +359,7 @@ class BoothViewModel(
 
     fun selectTheme(themeId: String) {
         viewModelScope.launch {
+            _pendingMultiPoseFiles.value = emptyList()
             val session = uiState.value.activeSession ?: return@launch
             repository.setActiveSessionTheme(session.id, themeId)
             val theme = uiState.value.themes.firstOrNull { it.id == themeId }
@@ -323,6 +391,40 @@ class BoothViewModel(
         }
     }
 
+    fun clearPendingMultiPose() {
+        _pendingMultiPoseFiles.value = emptyList()
+    }
+
+    fun submitMultiPoseFiles(files: List<File>) {
+        if (files.isEmpty()) return
+        viewModelScope.launch {
+            val state = uiState.value
+            val session = state.activeSession ?: run {
+                repository.ensureSeeded()
+                return@launch
+            }
+            val theme = state.activeTheme ?: return@launch
+            _pendingMultiPoseFiles.value = emptyList()
+            _isProcessing.value = true
+            val start = System.currentTimeMillis()
+            try {
+                val photo = repository.ingestAndProcessMultiPosePhotos(
+                    sourceFiles = files,
+                    session = session,
+                    theme = theme,
+                    filterOverride = _selectedFilter.value
+                )
+                _lastProcessingMs.value = System.currentTimeMillis() - start
+                _storageMb.value = repository.getAvailableStorageMb()
+                _events.emit(BoothEvent.OpenPreview(photo.id))
+            } catch (e: Exception) {
+                _events.emit(BoothEvent.ShowMessage("Gagal memproses foto multi-pose: ${e.localizedMessage}"))
+            } finally {
+                _isProcessing.value = false
+            }
+        }
+    }
+
     fun importPhotoFromPicker(uri: Uri) {
         viewModelScope.launch {
             val copied = repository.copyUriToIncomingPhoto(uri)
@@ -341,6 +443,40 @@ class BoothViewModel(
             return
         }
         val theme = state.activeTheme ?: return
+        val requiredPoses = theme.requiredPoseCount
+
+        if (requiredPoses > 1) {
+            val updated = _pendingMultiPoseFiles.value + file
+            if (updated.size < requiredPoses) {
+                _pendingMultiPoseFiles.value = updated
+                _events.emit(
+                    BoothEvent.ShowMessage(
+                        "Pose ${updated.size} dari $requiredPoses diterima — ambil foto berikutnya!"
+                    )
+                )
+                return
+            }
+            _pendingMultiPoseFiles.value = emptyList()
+            _isProcessing.value = true
+            val start = System.currentTimeMillis()
+            try {
+                val photo = repository.ingestAndProcessMultiPosePhotos(
+                    sourceFiles = updated,
+                    session = session,
+                    theme = theme,
+                    filterOverride = _selectedFilter.value
+                )
+                _lastProcessingMs.value = System.currentTimeMillis() - start
+                _storageMb.value = repository.getAvailableStorageMb()
+                _events.emit(BoothEvent.OpenPreview(photo.id))
+            } catch (e: Exception) {
+                _events.emit(BoothEvent.ShowMessage("Gagal memproses kolase: ${e.localizedMessage}"))
+            } finally {
+                _isProcessing.value = false
+            }
+            return
+        }
+
         _isProcessing.value = true
         val start = System.currentTimeMillis()
         try {
@@ -658,7 +794,9 @@ class BoothViewModel(
         logoPosition: LogoPosition,
         defaultFilter: PhotoFilter,
         framePngUri: Uri?,
-        logoUri: Uri?
+        logoUri: Uri?,
+        slots: List<TemplateSlot> = emptyList(),
+        duplicateDualStrip: Boolean = false
     ) {
         viewModelScope.launch {
             val frameFile = framePngUri?.let { repository.copyUriToInternalAsset(it, "frame_png") }
@@ -683,11 +821,14 @@ class BoothViewModel(
                 logoPath = logoFile?.absolutePath,
                 logoPosition = logoPosition.name,
                 defaultFilter = defaultFilter.name,
-                isCustom = true
+                isCustom = true,
+                slotsJson = TemplateSlot.encodeList(slots),
+                duplicateDualStrip = duplicateDualStrip
             )
             repository.saveCustomTheme(newTheme)
             uiState.value.activeSession?.let { repository.setActiveSessionTheme(it.id, newTheme.id) }
-            _events.emit(BoothEvent.ShowMessage("Tema \"${newTheme.name}\" disimpan & diaktifkan"))
+            val poseSuffix = if (newTheme.requiredPoseCount > 1) " (${newTheme.requiredPoseCount} Pose)" else ""
+            _events.emit(BoothEvent.ShowMessage("Tema \"${newTheme.name}\"$poseSuffix disimpan & diaktifkan"))
         }
     }
 
@@ -725,6 +866,7 @@ class BoothViewModel(
         folderWatcher.stopWatching()
         ftpServer.stop()
         usbCameraMonitor.stopMonitoring()
+        remoteShutterServer.stop()
     }
 
     private data class CoreBundle(
@@ -739,7 +881,8 @@ class BoothViewModel(
         val net: NetworkStatus,
         val ftp: FtpServerState,
         val folder: FolderWatcherState,
-        val usb: UsbCameraState
+        val usb: UsbCameraState,
+        val remote: RemoteShutterState
     )
 
     private data class RuntimePart1(
@@ -752,7 +895,8 @@ class BoothViewModel(
     private data class RuntimePart2(
         val quotaSummary: String,
         val quotaWarn: Boolean,
-        val storageMb: Long
+        val storageMb: Long,
+        val pendingMultiPosePaths: List<String>
     )
 
     private data class RuntimeBundle(
@@ -762,7 +906,8 @@ class BoothViewModel(
         val driveValid: Boolean,
         val quotaSummary: String,
         val quotaWarn: Boolean,
-        val storageMb: Long
+        val storageMb: Long,
+        val pendingMultiPosePaths: List<String>
     )
 
     class Factory(private val app: LensaBoothApplication) : ViewModelProvider.Factory {
@@ -774,7 +919,8 @@ class BoothViewModel(
                 networkMonitor = app.networkMonitor,
                 folderWatcher = app.folderWatcherEngine,
                 ftpServer = app.ftpServer,
-                usbCameraMonitor = app.usbCameraMonitor
+                usbCameraMonitor = app.usbCameraMonitor,
+                remoteShutterServer = app.remoteShutterServer
             ) as T
         }
     }

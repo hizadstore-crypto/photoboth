@@ -5,15 +5,22 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,15 +28,18 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,23 +50,39 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.data.local.TemplateSlot
 import com.example.data.model.AspectRatioPreset
 import com.example.data.model.LogoPosition
 import com.example.data.model.PhotoFilter
+import com.example.engine.ManualSlotGridPreset
+import com.example.engine.PngSlotDetectionResult
+import com.example.engine.PngSlotDetector
 import com.example.ui.BoothUiState
 import com.example.ui.components.ThemePreviewMiniCard
 import com.example.ui.theme.EditorialGold
 import com.example.ui.theme.EditorialGoldDeep
 import com.example.ui.theme.StatusCrimson
 import com.example.ui.theme.StudioTeal
+import kotlin.math.roundToInt
 
 @Composable
 fun ThemeManagerScreen(
@@ -72,7 +98,9 @@ fun ThemeManagerScreen(
         logoPosition: LogoPosition,
         defaultFilter: PhotoFilter,
         framePngUri: Uri?,
-        logoUri: Uri?
+        logoUri: Uri?,
+        slots: List<TemplateSlot>,
+        duplicateDualStrip: Boolean
     ) -> Unit,
     onDeleteCustomTheme: (String) -> Unit
 ) {
@@ -88,54 +116,56 @@ fun ThemeManagerScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 18.dp, vertical = 14.dp),
+            .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "Tema & Bingkai",
+                style = MaterialTheme.typography.headlineLarge
+            )
+            Text(
+                text = "${uiState.themes.size} tema siap pakai • Mendukung frame PNG multi-kotak & strip 2×3",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Pengelola Tema & Bingkai",
-                    style = MaterialTheme.typography.headlineLarge
-                )
-                Text(
-                    text = "${uiState.themes.size} tema siap pakai • Impor frame PNG transparan & logo sekolah",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = {
-                        schoolLogoPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("themes_import_school_logo_button")
-                ) {
-                    Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (uiState.settings.schoolLogoPath.isNotBlank()) "Ganti Logo" else "Logo Sekolah")
-                }
-                Button(
-                    onClick = { showCreateDialog = true },
-                    modifier = Modifier
-                        .height(48.dp)
-                        .testTag("themes_add_custom_button"),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = EditorialGold,
-                        contentColor = EditorialGoldDeep
+            OutlinedButton(
+                onClick = {
+                    schoolLogoPicker.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                     )
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Impor Frame PNG")
-                }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("themes_import_school_logo_button"),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(if (uiState.settings.schoolLogoPath.isNotBlank()) "Ganti Logo" else "Logo Sekolah")
+            }
+            Button(
+                onClick = { showCreateDialog = true },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .testTag("themes_add_custom_button"),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = EditorialGold,
+                    contentColor = EditorialGoldDeep
+                )
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Impor PNG")
             }
         }
 
@@ -174,7 +204,7 @@ fun ThemeManagerScreen(
                     if (theme.isCustom) {
                         IconButton(
                             onClick = { onDeleteCustomTheme(theme.id) },
-                            modifier = Modifier.size(40.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Delete,
@@ -193,9 +223,21 @@ fun ThemeManagerScreen(
         CreateCustomThemeDialog(
             defaultTitle = uiState.activeSession?.eventName ?: "Pameran Fotografi Sekolah 2026",
             onDismiss = { showCreateDialog = false },
-            onSave = { name, title, sub, wm, ratio, logoPos, filter, frameUri, logoUri ->
+            onSave = { name, title, sub, wm, ratio, logoPos, filter, frameUri, logoUri, slots, dualMirror ->
                 showCreateDialog = false
-                onCreateCustomTheme(name, title, sub, wm, ratio, logoPos, filter, frameUri, logoUri)
+                onCreateCustomTheme(
+                    name,
+                    title,
+                    sub,
+                    wm,
+                    ratio,
+                    logoPos,
+                    filter,
+                    frameUri,
+                    logoUri,
+                    slots,
+                    dualMirror
+                )
             }
         )
     }
@@ -214,30 +256,72 @@ private fun CreateCustomThemeDialog(
         logoPosition: LogoPosition,
         defaultFilter: PhotoFilter,
         framePngUri: Uri?,
-        logoUri: Uri?
+        logoUri: Uri?,
+        slots: List<TemplateSlot>,
+        duplicateDualStrip: Boolean
     ) -> Unit
 ) {
-    var name by remember { mutableStateOf("Frame Pameran Kustom") }
+    val context = LocalContext.current
+    var name by remember { mutableStateOf("Frame Strip Kustom") }
     var titleText by remember { mutableStateOf(defaultTitle) }
-    var subtitleText by remember { mutableStateOf("Ekstrakurikuler Fotografi • 2026") }
+    var subtitleText by remember { mutableStateOf("") }
     var watermarkText by remember { mutableStateOf("") }
-    var aspectRatio by remember { mutableStateOf(AspectRatioPreset.RATIO_3_2) }
+    var aspectRatio by remember { mutableStateOf(AspectRatioPreset.RATIO_2_3) }
     var logoPosition by remember { mutableStateOf(LogoPosition.TOP_LEFT) }
     var filter by remember { mutableStateOf(PhotoFilter.NONE) }
     var frameUri by remember { mutableStateOf<Uri?>(null) }
     var logoUri by remember { mutableStateOf<Uri?>(null) }
 
+    var isDetectingSlots by remember { mutableStateOf(false) }
+    var detectionResult by remember { mutableStateOf<PngSlotDetectionResult?>(null) }
+    var dualStripMirror by remember { mutableStateOf(true) }
+    var manualPreset by remember { mutableStateOf(ManualSlotGridPreset.AUTO) }
+
     val framePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri -> if (uri != null) frameUri = uri }
+    ) { uri ->
+        if (uri != null) {
+            frameUri = uri
+            manualPreset = ManualSlotGridPreset.AUTO
+        }
+    }
 
     val logoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri -> if (uri != null) logoUri = uri }
 
+    LaunchedEffect(frameUri, dualStripMirror) {
+        val uri = frameUri ?: return@LaunchedEffect
+        isDetectingSlots = true
+        val res = PngSlotDetector.detectSlotsFromUri(context, uri, dualStripMirror)
+        detectionResult = res
+        isDetectingSlots = false
+        if (res.imageWidth > 0 && res.imageHeight > 0) {
+            val ratio = res.imageWidth.toFloat() / res.imageHeight.toFloat()
+            aspectRatio = when {
+                ratio < 0.72f -> AspectRatioPreset.RATIO_2_3
+                ratio < 0.92f -> AspectRatioPreset.RATIO_4_5
+                ratio <= 1.15f -> AspectRatioPreset.RATIO_1_1
+                else -> AspectRatioPreset.RATIO_3_2
+            }
+        }
+    }
+
+    val effectiveSlots: List<TemplateSlot> = remember(manualPreset, detectionResult) {
+        if (manualPreset == ManualSlotGridPreset.AUTO) {
+            detectionResult?.slots.orEmpty()
+        } else {
+            PngSlotDetector.buildPresetSlots(manualPreset)
+        }
+    }
+
+    val effectiveUniquePoses = remember(effectiveSlots) {
+        if (effectiveSlots.isEmpty()) 1 else effectiveSlots.map { it.poseIndex }.distinct().size.coerceAtLeast(1)
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Buat / Impor Tema Frame PNG") },
+        title = { Text("Impor Template Frame PNG") },
         text = {
             Column(
                 modifier = Modifier
@@ -245,6 +329,184 @@ private fun CreateCustomThemeDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                // Step 1: Pick PNG first so auto-detection shows up right away
+                Button(
+                    onClick = {
+                        framePicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("custom_theme_pick_png_button"),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = EditorialGold,
+                        contentColor = EditorialGoldDeep
+                    )
+                ) {
+                    Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (frameUri != null) "Ganti File Frame PNG ✓" else "Pilih File Template PNG Transparan")
+                }
+
+                // Live preview of PNG + detected cutout boxes
+                if (frameUri != null) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            if (isDetectingSlots) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = EditorialGold,
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Text(
+                                        text = "Mendeteksi kotak foto transparan...",
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            } else {
+                                val imgW = detectionResult?.imageWidth?.takeIf { it > 0 } ?: 1200
+                                val imgH = detectionResult?.imageHeight?.takeIf { it > 0 } ?: 1800
+                                val previewAspect = (imgW.toFloat() / imgH.toFloat()).coerceIn(0.45f, 1.8f)
+
+                                BoxWithConstraints(
+                                    modifier = Modifier
+                                        .fillMaxWidth(0.72f)
+                                        .aspectRatio(previewAspect)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFF1F2633))
+                                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
+                                ) {
+                                    AsyncImage(
+                                        model = frameUri,
+                                        contentDescription = "Preview Template PNG",
+                                        contentScale = ContentScale.FillBounds,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+
+                                    Canvas(modifier = Modifier.fillMaxSize()) {
+                                        effectiveSlots.forEach { slot ->
+                                            val l = slot.left * size.width
+                                            val t = slot.top * size.height
+                                            val rw = (slot.right - slot.left) * size.width
+                                            val rh = (slot.bottom - slot.top) * size.height
+                                            drawRect(
+                                                color = EditorialGold.copy(alpha = 0.22f),
+                                                topLeft = Offset(l, t),
+                                                size = Size(rw, rh)
+                                            )
+                                            drawRect(
+                                                color = EditorialGold,
+                                                topLeft = Offset(l, t),
+                                                size = Size(rw, rh),
+                                                style = Stroke(width = 3f)
+                                            )
+                                        }
+                                    }
+
+                                    // Numbered pose badges centered on each detected slot
+                                    val boxW = constraints.maxWidth.toFloat()
+                                    val boxH = constraints.maxHeight.toFloat()
+                                    effectiveSlots.forEach { slot ->
+                                        val cx = ((slot.left + slot.right) / 2f * boxW).roundToInt()
+                                        val cy = ((slot.top + slot.bottom) / 2f * boxH).roundToInt()
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = EditorialGold,
+                                            modifier = Modifier.offset {
+                                                IntOffset(
+                                                    (cx - 26).coerceAtLeast(0),
+                                                    (cy - 18).coerceAtLeast(0)
+                                                )
+                                            }
+                                        ) {
+                                            Text(
+                                                text = "#${slot.poseIndex + 1}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = EditorialGoldDeep,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = StudioTeal,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    val summary = if (effectiveSlots.isNotEmpty()) {
+                                        "${effectiveSlots.size} kotak foto • $effectiveUniquePoses pose kamera"
+                                    } else {
+                                        "Area transparan tidak terdeteksi — pilih preset grid di bawah"
+                                    }
+                                    Text(
+                                        text = summary,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = StudioTeal
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Dual-strip mirror vs All-Unique toggle (when symmetric dual strip detected in AUTO mode)
+                    if (manualPreset == ManualSlotGridPreset.AUTO && detectionResult?.supportsDualStripMirror == true) {
+                        Text("Mode Pengisian Kotak Strip", style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = dualStripMirror,
+                                onClick = { dualStripMirror = true },
+                                label = { Text("Strip Kembar (Kiri = Kanan)") },
+                                modifier = Modifier.testTag("custom_theme_dual_mirror_chip")
+                            )
+                            FilterChip(
+                                selected = !dualStripMirror,
+                                onClick = { dualStripMirror = false },
+                                label = { Text("Semua Kotak Beda") },
+                                modifier = Modifier.testTag("custom_theme_all_unique_chip")
+                            )
+                        }
+                    }
+
+                    // Manual fallback grid presets
+                    Text("Susunan Kotak Foto", style = MaterialTheme.typography.labelLarge)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ManualSlotGridPreset.entries.forEach { preset ->
+                            FilterChip(
+                                selected = manualPreset == preset,
+                                onClick = { manualPreset = preset },
+                                label = { Text(preset.label) }
+                            )
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -255,14 +517,14 @@ private fun CreateCustomThemeDialog(
                 OutlinedTextField(
                     value = titleText,
                     onValueChange = { titleText = it },
-                    label = { Text("Judul Acara pada Foto") },
+                    label = { Text("Judul Tambahan (Kosongkan jika sudah ada di PNG)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = subtitleText,
                     onValueChange = { subtitleText = it },
-                    label = { Text("Subjudul / Tanggal") },
+                    label = { Text("Subjudul / Tanggal (Opsional)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -275,7 +537,12 @@ private fun CreateCustomThemeDialog(
                 )
 
                 Text("Rasio Output Foto", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     AspectRatioPreset.entries.forEach { preset ->
                         FilterChip(
                             selected = aspectRatio == preset,
@@ -286,17 +553,13 @@ private fun CreateCustomThemeDialog(
                 }
 
                 Text("Posisi Logo Sekolah", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    LogoPosition.entries.take(2).forEach { pos ->
-                        FilterChip(
-                            selected = logoPosition == pos,
-                            onClick = { logoPosition = pos },
-                            label = { Text(pos.label) }
-                        )
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    LogoPosition.entries.drop(2).forEach { pos ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    LogoPosition.entries.forEach { pos ->
                         FilterChip(
                             selected = logoPosition == pos,
                             onClick = { logoPosition = pos },
@@ -306,7 +569,12 @@ private fun CreateCustomThemeDialog(
                 }
 
                 Text("Filter Default", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     PhotoFilter.entries.forEach { f ->
                         FilterChip(
                             selected = filter == f,
@@ -318,24 +586,13 @@ private fun CreateCustomThemeDialog(
 
                 OutlinedButton(
                     onClick = {
-                        framePicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (frameUri != null) "Frame PNG Terpilih ✓" else "Pilih File Overlay Frame PNG")
-                }
-
-                OutlinedButton(
-                    onClick = {
                         logoPicker.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
                 ) {
                     Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
@@ -346,8 +603,26 @@ private fun CreateCustomThemeDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    onSave(name, titleText, subtitleText, watermarkText, aspectRatio, logoPosition, filter, frameUri, logoUri)
+                    val isMirror = when (manualPreset) {
+                        ManualSlotGridPreset.AUTO -> dualStripMirror && (detectionResult?.supportsDualStripMirror == true)
+                        ManualSlotGridPreset.STRIP_2X3_MIRROR, ManualSlotGridPreset.STRIP_2X4_MIRROR -> true
+                        else -> false
+                    }
+                    onSave(
+                        name,
+                        titleText,
+                        subtitleText,
+                        watermarkText,
+                        aspectRatio,
+                        logoPosition,
+                        filter,
+                        frameUri,
+                        logoUri,
+                        effectiveSlots,
+                        isMirror
+                    )
                 },
+                modifier = Modifier.testTag("custom_theme_save_button"),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = EditorialGold,
                     contentColor = EditorialGoldDeep

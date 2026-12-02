@@ -47,7 +47,10 @@ data class BoothSettings(
     val schoolLogoPath: String = "",
     val slideshowIntervalSeconds: Int = 4,
     val slideshowShowQr: Boolean = true,
-    val useFrontCamera: Boolean = false
+    val useFrontCamera: Boolean = false,
+    val remoteShutterEnabled: Boolean = false,
+    val remoteShutterPort: Int = 8088,
+    val bluetoothVolumeShutterEnabled: Boolean = true
 )
 
 class SettingsRepository(private val context: Context) {
@@ -82,6 +85,9 @@ class SettingsRepository(private val context: Context) {
         val SLIDESHOW_INTERVAL = intPreferencesKey("slideshow_interval")
         val SLIDESHOW_SHOW_QR = booleanPreferencesKey("slideshow_show_qr")
         val USE_FRONT_CAMERA = booleanPreferencesKey("use_front_camera")
+        val REMOTE_SHUTTER_ENABLED = booleanPreferencesKey("remote_shutter_enabled")
+        val REMOTE_SHUTTER_PORT = intPreferencesKey("remote_shutter_port")
+        val BLUETOOTH_VOLUME_SHUTTER = booleanPreferencesKey("bluetooth_volume_shutter")
     }
 
     val settingsFlow: Flow<BoothSettings> = context.boothSettingsDataStore.data.map { prefs ->
@@ -120,7 +126,10 @@ class SettingsRepository(private val context: Context) {
             schoolLogoPath = prefs[Keys.SCHOOL_LOGO_PATH] ?: "",
             slideshowIntervalSeconds = prefs[Keys.SLIDESHOW_INTERVAL] ?: 4,
             slideshowShowQr = prefs[Keys.SLIDESHOW_SHOW_QR] ?: true,
-            useFrontCamera = prefs[Keys.USE_FRONT_CAMERA] ?: false
+            useFrontCamera = prefs[Keys.USE_FRONT_CAMERA] ?: false,
+            remoteShutterEnabled = prefs[Keys.REMOTE_SHUTTER_ENABLED] ?: false,
+            remoteShutterPort = prefs[Keys.REMOTE_SHUTTER_PORT] ?: 8088,
+            bluetoothVolumeShutterEnabled = prefs[Keys.BLUETOOTH_VOLUME_SHUTTER] ?: true
         )
     }
 
@@ -161,7 +170,10 @@ class SettingsRepository(private val context: Context) {
                 schoolLogoPath = prefs[Keys.SCHOOL_LOGO_PATH] ?: "",
                 slideshowIntervalSeconds = prefs[Keys.SLIDESHOW_INTERVAL] ?: 4,
                 slideshowShowQr = prefs[Keys.SLIDESHOW_SHOW_QR] ?: true,
-                useFrontCamera = prefs[Keys.USE_FRONT_CAMERA] ?: false
+                useFrontCamera = prefs[Keys.USE_FRONT_CAMERA] ?: false,
+                remoteShutterEnabled = prefs[Keys.REMOTE_SHUTTER_ENABLED] ?: false,
+                remoteShutterPort = prefs[Keys.REMOTE_SHUTTER_PORT] ?: 8088,
+                bluetoothVolumeShutterEnabled = prefs[Keys.BLUETOOTH_VOLUME_SHUTTER] ?: true
             )
             val updated = transform(current)
             prefs[Keys.CAMERA_SOURCE] = updated.cameraSource.name
@@ -193,6 +205,9 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.SLIDESHOW_INTERVAL] = updated.slideshowIntervalSeconds
             prefs[Keys.SLIDESHOW_SHOW_QR] = updated.slideshowShowQr
             prefs[Keys.USE_FRONT_CAMERA] = updated.useFrontCamera
+            prefs[Keys.REMOTE_SHUTTER_ENABLED] = updated.remoteShutterEnabled
+            prefs[Keys.REMOTE_SHUTTER_PORT] = updated.remoteShutterPort
+            prefs[Keys.BLUETOOTH_VOLUME_SHUTTER] = updated.bluetoothVolumeShutterEnabled
         }
     }
 }

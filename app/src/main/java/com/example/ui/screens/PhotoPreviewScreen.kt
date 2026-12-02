@@ -203,25 +203,14 @@ private fun PreviewPhotoStage(
                     .clip(RoundedCornerShape(10.dp))
             )
 
-            Row(
+            StatusPill(
+                label = "FOTO #${String.format("%03d", photo.sequenceNumber)}",
+                icon = Icons.Default.CheckCircle,
+                tint = EditorialGold,
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(14.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                StatusPill(
-                    label = "FOTO #${String.format("%03d", photo.sequenceNumber)}",
-                    icon = Icons.Default.CheckCircle,
-                    tint = EditorialGold
-                )
-                if (lastProcessingMs > 0L) {
-                    StatusPill(
-                        label = "${lastProcessingMs} ms",
-                        icon = Icons.Default.Timer,
-                        tint = StudioTeal
-                    )
-                }
-            }
+                    .padding(14.dp)
+            )
 
             if (isProcessing) {
                 Box(
@@ -284,23 +273,23 @@ private fun PreviewActionsSidebar(
                 }
             }
 
-            // Quick Filter Selector (F-24)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Quick Filter Selector (horizontally scrollable so labels never truncate)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Filter Warna Cepat",
+                    text = "Filter Warna",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(
+                LazyRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(vertical = 2.dp)
                 ) {
-                    PhotoFilter.entries.forEach { filter ->
+                    items(PhotoFilter.entries) { filter ->
                         FilterChip(
                             selected = currentFilter == filter,
                             onClick = { onApplyFilter(filter) },
-                            label = { Text(filter.label, maxLines = 1) },
-                            modifier = Modifier.weight(1f)
+                            label = { Text(filter.label, maxLines = 1) }
                         )
                     }
                 }
@@ -308,9 +297,9 @@ private fun PreviewActionsSidebar(
 
             // Quick Theme Switcher (Operator Mode)
             if (uiState.settings.operationMode == OperationMode.OPERATOR) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Ganti Bingkai Cepat",
+                        text = "Ganti Bingkai",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -329,7 +318,7 @@ private fun PreviewActionsSidebar(
                 }
             }
 
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(2.dp))
 
             // Primary Action: Lanjut & Unggah ke Drive -> QR
             Button(
@@ -337,15 +326,15 @@ private fun PreviewActionsSidebar(
                 enabled = !uiState.isProcessingPhoto,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(60.dp)
+                    .height(56.dp)
                     .testTag("preview_continue_button"),
-                shape = MaterialTheme.shapes.medium,
+                shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = EditorialGold,
                     contentColor = EditorialGoldDeep
                 )
             ) {
-                Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(22.dp))
+                Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = if (uiState.settings.autoPrintEnabled) "Lanjut, Cetak & QR" else "Lanjut & Tampilkan QR",
@@ -363,11 +352,11 @@ private fun PreviewActionsSidebar(
                     enabled = !uiState.isProcessingPhoto,
                     modifier = Modifier
                         .weight(1f)
-                        .height(54.dp)
+                        .height(50.dp)
                         .testTag("preview_retake_button"),
-                    shape = MaterialTheme.shapes.medium
+                    shape = RoundedCornerShape(14.dp)
                 ) {
-                    Icon(Icons.Default.Replay, contentDescription = null)
+                    Icon(Icons.Default.Replay, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Ulangi")
                 }
@@ -377,11 +366,11 @@ private fun PreviewActionsSidebar(
                     enabled = !uiState.isProcessingPhoto,
                     modifier = Modifier
                         .weight(1f)
-                        .height(54.dp)
+                        .height(50.dp)
                         .testTag("preview_print_button"),
-                    shape = MaterialTheme.shapes.medium
+                    shape = RoundedCornerShape(14.dp)
                 ) {
-                    Icon(Icons.Default.Print, contentDescription = null)
+                    Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Cetak A4")
                 }

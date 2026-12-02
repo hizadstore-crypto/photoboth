@@ -19,14 +19,18 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Slideshow
+import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -35,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -76,16 +81,15 @@ object BoothRoutes {
 private data class TopNavItem(
     val route: String,
     val label: String,
-    val icon: ImageVector
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
 )
 
 private val TOP_NAV_ITEMS = listOf(
-    TopNavItem(BoothRoutes.HOME, "Beranda", Icons.Default.Home),
-    TopNavItem(BoothRoutes.BOOTH, "Booth", Icons.Default.CameraAlt),
-    TopNavItem(BoothRoutes.GALLERY, "Galeri", Icons.Default.PhotoLibrary),
-    TopNavItem(BoothRoutes.SLIDESHOW, "Tayang", Icons.Default.Slideshow),
-    TopNavItem(BoothRoutes.THEMES, "Tema", Icons.Default.Palette),
-    TopNavItem(BoothRoutes.SETTINGS, "Admin", Icons.Default.Settings)
+    TopNavItem(BoothRoutes.HOME, "Beranda", Icons.Filled.Home, Icons.Outlined.Home),
+    TopNavItem(BoothRoutes.BOOTH, "Booth", Icons.Filled.CameraAlt, Icons.Outlined.CameraAlt),
+    TopNavItem(BoothRoutes.GALLERY, "Galeri", Icons.Filled.PhotoLibrary, Icons.Outlined.PhotoLibrary),
+    TopNavItem(BoothRoutes.THEMES, "Tema", Icons.Filled.Palette, Icons.Outlined.Palette)
 )
 
 @Composable
@@ -97,6 +101,7 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
     val activity = remember(context) { context.findActivity() }
 
     var showSettingsPinDialog by remember { mutableStateOf(false) }
+    var remoteTriggerTick by remember { mutableIntStateOf(0) }
 
     val authConsentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
@@ -110,6 +115,10 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
 
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStackEntry?.destination?.route ?: BoothRoutes.HOME
+
+    LaunchedEffect(currentRoute) {
+        viewModel.setOnBoothScreen(currentRoute == BoothRoutes.BOOTH)
+    }
 
     // Keep screen awake during Kiosk mode, Booth shooting, or Slideshow projection (F-53)
     val shouldKeepScreenOn = uiState.settings.kioskModeEnabled ||
@@ -158,6 +167,17 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
                 is BoothEvent.LaunchPrint -> {
                     viewModel.executePrintWithActivity(context.findActivity(), event)
                 }
+                is BoothEvent.TriggerShutterFromRemote -> {
+                    val activeDest = navController.currentBackStackEntry?.destination?.route
+                    if (activeDest == BoothRoutes.BOOTH) {
+                        remoteTriggerTick++
+                    } else {
+                        navController.navigate(BoothRoutes.BOOTH) {
+                            launchSingleTop = true
+                        }
+                        snackbarHostState.showSnackbar("Membuka layar Booth — tekan ${event.sourceLabel} lagi untuk memotret.")
+                    }
+                }
             }
         }
     }
@@ -176,6 +196,7 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
 
     val isFullScreenStage = currentRoute == BoothRoutes.BOOTH ||
         currentRoute == BoothRoutes.SLIDESHOW ||
+        currentRoute == BoothRoutes.SETTINGS ||
         currentRoute.startsWith("preview") ||
         currentRoute.startsWith("qr_share")
 
@@ -191,19 +212,34 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
             bottomBar = {
                 if (useBottomBar) {
                     NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 0.dp
                     ) {
                         TOP_NAV_ITEMS.forEach { item ->
+                            val selected = currentRoute == item.route
                             NavigationBarItem(
-                                selected = currentRoute == item.route,
+                                selected = selected,
                                 onClick = { navigateTopLevel(item.route) },
                                 icon = {
                                     Icon(
-                                        imageVector = item.icon,
+                                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
                                         contentDescription = item.label
                                     )
                                 },
-                                label = { Text(item.label, maxLines = 1) }
+                                label = {
+                                    Text(
+                                        text = item.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1
+                                    )
+                                },
+                                colors = NavigationBarItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             )
                         }
                     }
@@ -220,16 +256,24 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
                         containerColor = MaterialTheme.colorScheme.surface
                     ) {
                         TOP_NAV_ITEMS.forEach { item ->
+                            val selected = currentRoute == item.route
                             NavigationRailItem(
-                                selected = currentRoute == item.route,
+                                selected = selected,
                                 onClick = { navigateTopLevel(item.route) },
                                 icon = {
                                     Icon(
-                                        imageVector = item.icon,
+                                        imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
                                         contentDescription = item.label
                                     )
                                 },
-                                label = { Text(item.label) }
+                                label = { Text(item.label) },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             )
                         }
                     }
@@ -263,10 +307,18 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
                         composable(BoothRoutes.BOOTH) {
                             BoothCaptureScreen(
                                 uiState = uiState,
+                                remoteTriggerTick = remoteTriggerTick,
                                 onCapturedFile = viewModel::submitCapturedPhotoFile,
+                                onCapturedMultiPose = viewModel::submitMultiPoseFiles,
+                                onClearPendingMultiPose = viewModel::clearPendingMultiPose,
                                 onImportPhotoUri = viewModel::importPhotoFromPicker,
                                 onToggleFrontCamera = viewModel::toggleFrontCamera,
                                 onSelectFilter = viewModel::setSelectedFilter,
+                                onToggleRemoteShutter = viewModel::toggleRemoteShutter,
+                                onToggleBluetoothShutter = { enabled ->
+                                    viewModel.updateSettings { it.copy(bluetoothVolumeShutterEnabled = enabled) }
+                                },
+                                onRegenerateRemoteToken = viewModel::regenerateRemoteShutterToken,
                                 onReconnectCamera = viewModel::reconnectCameraSource,
                                 onOpenGallery = { navigateTopLevel(BoothRoutes.GALLERY) },
                                 onExitToHome = {
@@ -325,6 +377,7 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
                                 onOpenPhotoQr = { photoId ->
                                     navController.navigate(BoothRoutes.qrShare(photoId))
                                 },
+                                onOpenSlideshow = { navController.navigate(BoothRoutes.SLIDESHOW) },
                                 onPrintPhoto = viewModel::printSinglePhoto,
                                 onPrintLatestBatch = viewModel::printBatchPhotos,
                                 onRetrySingle = viewModel::retrySinglePhotoUpload,
@@ -353,11 +406,13 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
                         composable(BoothRoutes.SETTINGS) {
                             SettingsScreen(
                                 uiState = uiState,
+                                onBack = { navController.popBackStack() },
                                 onUpdateSettings = viewModel::updateSettings,
                                 onSelectWatchFolder = viewModel::setWatchFolder,
                                 onRequestDriveSignIn = { viewModel.requestDriveSignIn(activity) },
                                 onDisconnectDrive = viewModel::disconnectDrive,
                                 onReconnectCamera = viewModel::reconnectCameraSource,
+                                onRegenerateRemoteToken = viewModel::regenerateRemoteShutterToken,
                                 onCleanLocalOriginals = viewModel::cleanUploadedLocalOriginals,
                                 onPurgeExpiredDrive = viewModel::purgeExpiredDrivePhotos
                             )

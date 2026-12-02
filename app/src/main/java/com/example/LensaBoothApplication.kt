@@ -12,6 +12,7 @@ import com.example.engine.EmbeddedFtpServer
 import com.example.engine.FolderWatcherEngine
 import com.example.engine.NetworkMonitor
 import com.example.engine.PhotoProcessor
+import com.example.engine.RemoteShutterServer
 import com.example.engine.UsbCameraMonitor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +43,8 @@ class LensaBoothApplication : Application() {
         private set
     lateinit var usbCameraMonitor: UsbCameraMonitor
         private set
+    lateinit var remoteShutterServer: RemoteShutterServer
+        private set
     lateinit var repository: BoothRepository
         private set
 
@@ -58,6 +61,7 @@ class LensaBoothApplication : Application() {
         folderWatcherEngine = FolderWatcherEngine(this, appScope)
         ftpServer = EmbeddedFtpServer(this, appScope)
         usbCameraMonitor = UsbCameraMonitor(this, appScope)
+        remoteShutterServer = RemoteShutterServer(this, appScope)
         repository = BoothRepository(
             context = this,
             database = database,

@@ -139,6 +139,8 @@ fun ThemePreviewMiniCard(
     val textColor = remember(theme.textColorHex) {
         runCatching { Color(theme.textColorHex.toColorInt()) }.getOrDefault(Color.White)
     }
+    val parsedSlots = remember(theme.slotsJson) { theme.parsedSlots }
+    val poseCount = theme.requiredPoseCount
 
     Card(
         modifier = modifier
@@ -166,44 +168,143 @@ fun ThemePreviewMiniCard(
                     .clip(RoundedCornerShape(10.dp))
                     .background(bgColor)
             ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val w = size.width
-                    val h = size.height
-                    val padX = w * 0.08f
-                    val padTop = h * 0.09f
-                    val padBottom = h * 0.22f
-                    // Simulated sunlit photograph gradient inside frame
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                accentColor.copy(alpha = 0.35f),
-                                Color(0xFF2B3548),
-                                bgColor.copy(alpha = 0.8f)
-                            )
-                        ),
-                        topLeft = Offset(padX, padTop),
-                        size = Size(w - padX * 2f, h - padTop - padBottom)
+                val pngFile = remember(theme.framePngPath) {
+                    theme.framePngPath?.takeIf { it.isNotBlank() }?.let { java.io.File(it) }?.takeIf { it.exists() }
+                }
+                if (pngFile != null) {
+                    coil.compose.AsyncImage(
+                        model = pngFile,
+                        contentDescription = "Preview frame ${theme.name}",
+                        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF1A202C))
                     )
-                    drawRect(
-                        color = accentColor,
-                        topLeft = Offset(padX, padTop),
-                        size = Size(w - padX * 2f, h - padTop - padBottom),
-                        style = Stroke(width = 2.5f)
-                    )
-                    if (theme.presetEnum == FrameStylePreset.FILM_35MM) {
-                        for (i in 0 until 7) {
-                            val sx = w * 0.06f + i * (w * 0.13f)
-                            drawRect(Color(0xFF3A3F4B), Offset(sx, 4f), Size(w * 0.07f, 5f))
-                            drawRect(Color(0xFF3A3F4B), Offset(sx, h - 9f), Size(w * 0.07f, 5f))
+                } else {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val w = size.width
+                        val h = size.height
+                        when {
+                            parsedSlots.size > 1 -> {
+                                parsedSlots.forEach { s ->
+                                    val l = s.left * w
+                                    val t = s.top * h
+                                    val rw = (s.right - s.left) * w
+                                    val rh = (s.bottom - s.top) * h
+                                    drawRect(
+                                        brush = Brush.linearGradient(
+                                            colors = listOf(
+                                                accentColor.copy(alpha = 0.42f),
+                                                Color(0xFF2B3548)
+                                            )
+                                        ),
+                                        topLeft = Offset(l, t),
+                                        size = Size(rw, rh)
+                                    )
+                                    drawRect(
+                                        color = accentColor,
+                                        topLeft = Offset(l, t),
+                                        size = Size(rw, rh),
+                                        style = Stroke(width = 1.8f)
+                                    )
+                                }
+                            }
+                            theme.presetEnum == FrameStylePreset.STRIP_DUAL_3 -> {
+                                val cols = listOf(0.08f to 0.46f, 0.54f to 0.92f)
+                                for (r in 0 until 3) {
+                                    val top = 0.08f + r * 0.25f
+                                    for ((cl, cr) in cols) {
+                                        drawRect(
+                                            color = accentColor.copy(alpha = 0.35f),
+                                            topLeft = Offset(w * cl, h * top),
+                                            size = Size(w * (cr - cl), h * 0.21f)
+                                        )
+                                        drawRect(
+                                            color = accentColor,
+                                            topLeft = Offset(w * cl, h * top),
+                                            size = Size(w * (cr - cl), h * 0.21f),
+                                            style = Stroke(width = 1.6f)
+                                        )
+                                    }
+                                }
+                            }
+                            theme.presetEnum == FrameStylePreset.COLLAGE_2X2 -> {
+                                val coords = listOf(
+                                    listOf(0.08f, 0.08f, 0.47f, 0.41f),
+                                    listOf(0.53f, 0.08f, 0.92f, 0.41f),
+                                    listOf(0.08f, 0.46f, 0.47f, 0.79f),
+                                    listOf(0.53f, 0.46f, 0.92f, 0.79f)
+                                )
+                                coords.forEach { (l, t, r, b) ->
+                                    drawRect(
+                                        color = accentColor.copy(alpha = 0.35f),
+                                        topLeft = Offset(w * l, h * t),
+                                        size = Size(w * (r - l), h * (b - t))
+                                    )
+                                    drawRect(
+                                        color = accentColor,
+                                        topLeft = Offset(w * l, h * t),
+                                        size = Size(w * (r - l), h * (b - t)),
+                                        style = Stroke(width = 1.8f)
+                                    )
+                                }
+                            }
+                            else -> {
+                                val padX = w * 0.08f
+                                val padTop = h * 0.09f
+                                val padBottom = h * 0.22f
+                                drawRect(
+                                    brush = Brush.linearGradient(
+                                        colors = listOf(
+                                            accentColor.copy(alpha = 0.35f),
+                                            Color(0xFF2B3548),
+                                            bgColor.copy(alpha = 0.8f)
+                                        )
+                                    ),
+                                    topLeft = Offset(padX, padTop),
+                                    size = Size(w - padX * 2f, h - padTop - padBottom)
+                                )
+                                drawRect(
+                                    color = accentColor,
+                                    topLeft = Offset(padX, padTop),
+                                    size = Size(w - padX * 2f, h - padTop - padBottom),
+                                    style = Stroke(width = 2.5f)
+                                )
+                                if (theme.presetEnum == FrameStylePreset.FILM_35MM) {
+                                    for (i in 0 until 7) {
+                                        val sx = w * 0.06f + i * (w * 0.13f)
+                                        drawRect(Color(0xFF3A3F4B), Offset(sx, 4f), Size(w * 0.07f, 5f))
+                                        drawRect(Color(0xFF3A3F4B), Offset(sx, h - 9f), Size(w * 0.07f, 5f))
+                                    }
+                                }
+                                drawLine(
+                                    color = textColor.copy(alpha = 0.8f),
+                                    start = Offset(padX, h - padBottom * 0.45f),
+                                    end = Offset(w * 0.62f, h - padBottom * 0.45f),
+                                    strokeWidth = 3f
+                                )
+                            }
                         }
                     }
-                    // Caption bar preview
-                    drawLine(
-                        color = textColor.copy(alpha = 0.8f),
-                        start = Offset(padX, h - padBottom * 0.45f),
-                        end = Offset(w * 0.62f, h - padBottom * 0.45f),
-                        strokeWidth = 3f
-                    )
+                }
+
+                if (poseCount > 1) {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp),
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.Black.copy(alpha = 0.72f),
+                        border = BorderStroke(1.dp, EditorialGold.copy(alpha = 0.7f))
+                    ) {
+                        Text(
+                            text = "$poseCount Pose",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EditorialGold,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
                 }
 
                 if (isSelected) {
@@ -234,8 +335,13 @@ fun ThemePreviewMiniCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            val subInfo = if (poseCount > 1) {
+                "${theme.category} • $poseCount Pose"
+            } else {
+                "${theme.category} • ${theme.aspectRatioEnum.label.substringBefore(" ")}"
+            }
             Text(
-                text = "${theme.category} • ${theme.aspectRatioEnum.label.substringBefore(" ")}",
+                text = subInfo,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1

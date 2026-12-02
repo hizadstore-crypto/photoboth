@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -54,9 +55,8 @@ class BoothRepository(
         photoDao.observePhotoById(photoId)
 
     suspend fun ensureSeeded() {
-        if (themeDao.getThemeCount() == 0) {
-            themeDao.insertThemes(DefaultThemes.buildInitialThemes())
-        }
+        // Insert any newly added built-in themes using IGNORE so existing user edits stay untouched
+        themeDao.insertThemes(DefaultThemes.buildInitialThemes())
         val active = sessionDao.getActiveSession()
         if (active == null) {
             val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
@@ -95,17 +95,37 @@ class BoothRepository(
         session: BoothSessionEntity,
         theme: BoothThemeEntity,
         filterOverride: PhotoFilter? = null
+    ): BoothPhotoEntity = ingestAndProcessMultiPosePhotos(
+        sourceFiles = listOf(sourceFile),
+        session = session,
+        theme = theme,
+        filterOverride = filterOverride
+    )
+
+    suspend fun ingestAndProcessMultiPosePhotos(
+        sourceFiles: List<File>,
+        session: BoothSessionEntity,
+        theme: BoothThemeEntity,
+        filterOverride: PhotoFilter? = null
     ): BoothPhotoEntity = withContext(Dispatchers.IO) {
         val nextSeq = photoDao.getMaxSequenceForSession(session.id) + 1
-        val savedOriginal = photoProcessor.createOriginalFile(nextSeq)
-        if (sourceFile.absolutePath != savedOriginal.absolutePath) {
-            sourceFile.copyTo(savedOriginal, overwrite = true)
+        val savedOriginals = sourceFiles.mapIndexed { idx, src ->
+            val dest = if (idx == 0) {
+                photoProcessor.createOriginalFile(nextSeq)
+            } else {
+                val base = photoProcessor.createOriginalFile(nextSeq)
+                File(base.parentFile, base.nameWithoutExtension + "_P${idx + 1}.jpg")
+            }
+            if (src.absolutePath != dest.absolutePath) {
+                src.copyTo(dest, overwrite = true)
+            }
+            dest
         }
 
         val settings = settingsRepository.settingsFlow.first()
         val effectiveFilter = filterOverride ?: theme.defaultFilterEnum
-        val processedFile = photoProcessor.processPhoto(
-            originalFile = savedOriginal,
+        val processedFile = photoProcessor.processMultiPosePhotos(
+            originalFiles = savedOriginals,
             theme = theme,
             filter = effectiveFilter,
             eventName = session.eventName,
@@ -114,10 +134,17 @@ class BoothRepository(
             fallbackLogoPath = settings.schoolLogoPath
         )
 
+        val extraJson = if (savedOriginals.size > 1) {
+            JSONArray().apply { savedOriginals.forEach { put(it.absolutePath) } }.toString()
+        } else {
+            ""
+        }
+
         val entity = BoothPhotoEntity(
             sessionId = session.id,
             sequenceNumber = nextSeq,
-            originalPath = savedOriginal.absolutePath,
+            originalPath = savedOriginals.first().absolutePath,
+            extraOriginalPathsJson = extraJson,
             processedPath = processedFile.absolutePath,
             status = PhotoStatus.PROCESSED.name,
             themeId = theme.id,
@@ -134,9 +161,10 @@ class BoothRepository(
         filter: PhotoFilter
     ): BoothPhotoEntity = withContext(Dispatchers.IO) {
         val settings = settingsRepository.settingsFlow.first()
-        val origFile = File(photo.originalPath)
-        val newProcessed = photoProcessor.processPhoto(
-            originalFile = origFile,
+        val origFiles = photo.allOriginalPaths.map { File(it) }.filter { it.exists() }
+            .ifEmpty { listOf(File(photo.originalPath)) }
+        val newProcessed = photoProcessor.processMultiPosePhotos(
+            originalFiles = origFiles,
             theme = theme,
             filter = filter,
             eventName = session.eventName,

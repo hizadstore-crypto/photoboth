@@ -16,6 +16,7 @@ import android.graphics.Typeface
 import androidx.core.graphics.toColorInt
 import androidx.exifinterface.media.ExifInterface
 import com.example.data.local.BoothThemeEntity
+import com.example.data.local.TemplateSlot
 import com.example.data.model.FrameStylePreset
 import com.example.data.model.LogoPosition
 import com.example.data.model.PhotoFilter
@@ -58,14 +59,32 @@ class PhotoProcessor(private val context: Context) {
         dateLabel: String,
         sequenceNumber: Int,
         fallbackLogoPath: String
-    ): File = withContext(Dispatchers.Default) {
-        val ratio = theme.aspectRatioEnum
-        val outW = ratio.outputWidth
-        val outH = ratio.outputHeight
+    ): File = processMultiPosePhotos(
+        originalFiles = listOf(originalFile),
+        theme = theme,
+        filter = filter,
+        eventName = eventName,
+        dateLabel = dateLabel,
+        sequenceNumber = sequenceNumber,
+        fallbackLogoPath = fallbackLogoPath
+    )
 
-        val decoded = decodeSampledBitmap(originalFile.absolutePath, outW, outH)
-            ?: throw IllegalStateException("Gagal membaca berkas foto: ${originalFile.name}")
-        val oriented = applyExifOrientation(decoded, originalFile.absolutePath)
+    suspend fun processMultiPosePhotos(
+        originalFiles: List<File>,
+        theme: BoothThemeEntity,
+        filter: PhotoFilter,
+        eventName: String,
+        dateLabel: String,
+        sequenceNumber: Int,
+        fallbackLogoPath: String
+    ): File = withContext(Dispatchers.Default) {
+        val validFiles = originalFiles.filter { it.exists() }
+        if (validFiles.isEmpty()) {
+            throw IllegalStateException("Berkas foto tidak ditemukan.")
+        }
+
+        val customOverlayPath = theme.framePngPath?.takeIf { it.isNotBlank() && File(it).exists() }
+        val (outW, outH) = resolveOutputDimensions(theme, customOverlayPath)
 
         val outputBitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(outputBitmap)
@@ -75,25 +94,81 @@ class PhotoProcessor(private val context: Context) {
         val textColor = parseColorSafe(theme.textColorHex, Color.parseColor("#F7F5F0"))
 
         val preset = theme.presetEnum
-        val photoRect = computePhotoRect(preset, outW.toFloat(), outH.toFloat())
+        val customSlots = theme.parsedSlots
 
         // Background canvas
         canvas.drawColor(bgColor)
 
-        // Draw center-cropped photo with optional filter
-        drawCroppedPhoto(
-            canvas = canvas,
-            source = oriented,
-            dest = photoRect,
-            filter = filter
-        )
+        // Decode unique pose bitmaps once so mirrored strips reuse the same decoded bitmap cleanly
+        val decodedPoses = mutableMapOf<Int, Bitmap>()
+        try {
+            val loadPoseBitmap: (Int) -> Bitmap = { poseIdx ->
+                val clampedIdx = poseIdx.coerceIn(0, validFiles.lastIndex)
+                decodedPoses.getOrPut(clampedIdx) {
+                    val f = validFiles[clampedIdx]
+                    val dec = decodeSampledBitmap(f.absolutePath, outW, outH)
+                        ?: throw IllegalStateException("Gagal membaca berkas foto: ${f.name}")
+                    val oriented = applyExifOrientation(dec, f.absolutePath)
+                    if (oriented != dec) dec.recycle()
+                    oriented
+                }
+            }
 
-        // Apply custom PNG overlay if present, otherwise draw crisp procedural exhibition frame
-        val customOverlayPath = theme.framePngPath
-        val customOverlayLoaded = if (!customOverlayPath.isNullOrBlank() && File(customOverlayPath).exists()) {
+            if (customSlots.isNotEmpty()) {
+                for (slot in customSlots) {
+                    val dest = RectF(
+                        slot.left * outW,
+                        slot.top * outH,
+                        slot.right * outW,
+                        slot.bottom * outH
+                    )
+                    drawCroppedPhoto(
+                        canvas = canvas,
+                        source = loadPoseBitmap(slot.poseIndex),
+                        dest = dest,
+                        filter = filter
+                    )
+                }
+            } else if (preset == FrameStylePreset.STRIP_DUAL_3 || preset == FrameStylePreset.COLLAGE_2X2) {
+                val builtInSlots = builtInSlotsForPreset(preset)
+                for (slot in builtInSlots) {
+                    val dest = RectF(
+                        slot.left * outW,
+                        slot.top * outH,
+                        slot.right * outW,
+                        slot.bottom * outH
+                    )
+                    drawCroppedPhoto(
+                        canvas = canvas,
+                        source = loadPoseBitmap(slot.poseIndex),
+                        dest = dest,
+                        filter = filter
+                    )
+                }
+            } else {
+                val photoRect = computePhotoRect(preset, outW.toFloat(), outH.toFloat())
+                drawCroppedPhoto(
+                    canvas = canvas,
+                    source = loadPoseBitmap(0),
+                    dest = photoRect,
+                    filter = filter
+                )
+            }
+        } finally {
+            decodedPoses.values.forEach { it.recycle() }
+            decodedPoses.clear()
+        }
+
+        // Apply custom PNG overlay on top of all photos, or draw procedural exhibition frame
+        val customOverlayLoaded = if (customOverlayPath != null) {
             val overlayBmp = BitmapFactory.decodeFile(customOverlayPath)
             if (overlayBmp != null) {
-                canvas.drawBitmap(overlayBmp, null, RectF(0f, 0f, outW.toFloat(), outH.toFloat()), Paint(Paint.FILTER_BITMAP_FLAG))
+                canvas.drawBitmap(
+                    overlayBmp,
+                    null,
+                    RectF(0f, 0f, outW.toFloat(), outH.toFloat()),
+                    Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                )
                 overlayBmp.recycle()
                 true
             } else {
@@ -104,6 +179,7 @@ class PhotoProcessor(private val context: Context) {
         }
 
         if (!customOverlayLoaded) {
+            val photoRect = computePhotoRect(preset, outW.toFloat(), outH.toFloat())
             drawProceduralFrame(
                 canvas = canvas,
                 preset = preset,
@@ -118,22 +194,24 @@ class PhotoProcessor(private val context: Context) {
                 dateLabel = dateLabel,
                 sequenceNumber = sequenceNumber
             )
-        } else {
-            // Still draw event metadata footer subtly if configured on custom PNG
-            if (theme.titleText.isNotBlank()) {
-                drawCustomOverlayCaption(
-                    canvas = canvas,
-                    outW = outW.toFloat(),
-                    outH = outH.toFloat(),
-                    textColor = textColor,
-                    title = theme.titleText,
-                    subtitle = "$dateLabel • #${String.format(Locale.US, "%03d", sequenceNumber)}"
-                )
-            }
+        } else if (customSlots.size <= 1 && theme.titleText.isNotBlank()) {
+            // Only draw automatic caption on single-slot custom PNG; multi-slot PNGs usually carry their own graphic footer
+            drawCustomOverlayCaption(
+                canvas = canvas,
+                outW = outW.toFloat(),
+                outH = outH.toFloat(),
+                textColor = textColor,
+                title = theme.titleText,
+                subtitle = "$dateLabel • #${String.format(Locale.US, "%03d", sequenceNumber)}"
+            )
         }
 
-        // Draw school logo if available
-        val effectiveLogoPath = theme.logoPath?.takeIf { it.isNotBlank() } ?: fallbackLogoPath
+        // Draw school logo if available (skip auto-logo overlay on multi-slot custom PNG unless explicitly set per theme)
+        val effectiveLogoPath = if (customOverlayLoaded && customSlots.size > 1) {
+            theme.logoPath.orEmpty()
+        } else {
+            theme.logoPath?.takeIf { it.isNotBlank() } ?: fallbackLogoPath
+        }
         if (effectiveLogoPath.isNotBlank() && File(effectiveLogoPath).exists()) {
             drawLogo(canvas, effectiveLogoPath, theme.logoPositionEnum, outW.toFloat(), outH.toFloat())
         }
@@ -143,17 +221,39 @@ class PhotoProcessor(private val context: Context) {
             drawWatermark(canvas, theme.watermarkText, outW.toFloat(), outH.toFloat())
         }
 
-        if (oriented != decoded) {
-            decoded.recycle()
-        }
-        oriented.recycle()
-
         val outputFile = createProcessedFile(sequenceNumber)
         FileOutputStream(outputFile).use { fos ->
             outputBitmap.compress(Bitmap.CompressFormat.JPEG, 92, fos)
         }
         outputBitmap.recycle()
         outputFile
+    }
+
+    private fun resolveOutputDimensions(
+        theme: BoothThemeEntity,
+        customOverlayPath: String?
+    ): Pair<Int, Int> {
+        if (customOverlayPath != null) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(customOverlayPath, bounds)
+            if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                val maxTarget = 1800f
+                val scale = maxTarget / max(bounds.outWidth, bounds.outHeight).toFloat()
+                val w = (bounds.outWidth * scale).roundToInt().coerceIn(720, 2000)
+                val h = (bounds.outHeight * scale).roundToInt().coerceIn(720, 2000)
+                return w to h
+            }
+        }
+        val ratio = theme.aspectRatioEnum
+        return ratio.outputWidth to ratio.outputHeight
+    }
+
+    private fun builtInSlotsForPreset(preset: FrameStylePreset): List<TemplateSlot> {
+        return when (preset) {
+            FrameStylePreset.STRIP_DUAL_3 -> PngSlotDetector.buildPresetSlots(ManualSlotGridPreset.STRIP_2X3_MIRROR)
+            FrameStylePreset.COLLAGE_2X2 -> PngSlotDetector.buildPresetSlots(ManualSlotGridPreset.COLLAGE_2X2)
+            else -> emptyList()
+        }
     }
 
     private fun computePhotoRect(preset: FrameStylePreset, w: Float, h: Float): RectF {
@@ -192,6 +292,8 @@ class PhotoProcessor(private val context: Context) {
                 val pad = min(w, h) * 0.05f
                 RectF(pad, pad, w - pad, h - (h * 0.15f))
             }
+            FrameStylePreset.STRIP_DUAL_3,
+            FrameStylePreset.COLLAGE_2X2,
             FrameStylePreset.CUSTOM_PNG -> {
                 RectF(0f, 0f, w, h)
             }
@@ -455,6 +557,60 @@ class PhotoProcessor(private val context: Context) {
                 badgePaint.textAlign = Paint.Align.RIGHT
                 canvas.drawText(title.uppercase(Locale.getDefault()), photoRect.left, footerY, titlePaint)
                 canvas.drawText("REC ● $seqTag", photoRect.right, footerY, badgePaint)
+            }
+
+            FrameStylePreset.STRIP_DUAL_3 -> {
+                // Draw subtle borders around every strip slot + center cut line + dual strip footers
+                val slots = builtInSlotsForPreset(preset)
+                strokePaint.strokeWidth = max(3f, min(outW, outH) * 0.0025f)
+                strokePaint.alpha = 180
+                for (slot in slots) {
+                    canvas.drawRect(
+                        slot.left * outW,
+                        slot.top * outH,
+                        slot.right * outW,
+                        slot.bottom * outH,
+                        strokePaint
+                    )
+                }
+                val cutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = accentColor
+                    alpha = 110
+                    strokeWidth = 2f
+                    pathEffect = DashPathEffect(floatArrayOf(12f, 10f), 0f)
+                }
+                canvas.drawLine(outW / 2f, outH * 0.02f, outW / 2f, outH * 0.98f, cutPaint)
+
+                titlePaint.textAlign = Paint.Align.CENTER
+                titlePaint.textSize = min(outW, outH) * 0.026f
+                subtitlePaint.textAlign = Paint.Align.CENTER
+                subtitlePaint.textSize = min(outW, outH) * 0.017f
+                val footerY = outH * 0.915f
+                canvas.drawText(title.uppercase(Locale.getDefault()), outW * 0.25f, footerY, titlePaint)
+                canvas.drawText(title.uppercase(Locale.getDefault()), outW * 0.75f, footerY, titlePaint)
+                canvas.drawText(dateLabel, outW * 0.25f, footerY + subtitlePaint.textSize * 1.6f, subtitlePaint)
+                canvas.drawText(dateLabel, outW * 0.75f, footerY + subtitlePaint.textSize * 1.6f, subtitlePaint)
+            }
+
+            FrameStylePreset.COLLAGE_2X2 -> {
+                val slots = builtInSlotsForPreset(preset)
+                strokePaint.strokeWidth = max(3f, min(outW, outH) * 0.0025f)
+                strokePaint.alpha = 160
+                for (slot in slots) {
+                    canvas.drawRect(
+                        slot.left * outW,
+                        slot.top * outH,
+                        slot.right * outW,
+                        slot.bottom * outH,
+                        strokePaint
+                    )
+                }
+                titlePaint.textAlign = Paint.Align.CENTER
+                titlePaint.textSize = min(outW, outH) * 0.036f
+                subtitlePaint.textAlign = Paint.Align.CENTER
+                val footerY = outH * 0.905f
+                canvas.drawText(title.uppercase(Locale.getDefault()), outW / 2f, footerY, titlePaint)
+                canvas.drawText("$subtitle • $seqTag", outW / 2f, footerY + subtitlePaint.textSize * 1.6f, subtitlePaint)
             }
 
             FrameStylePreset.CUSTOM_PNG -> Unit

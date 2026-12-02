@@ -255,6 +255,31 @@ object DefaultThemes {
             titleText = "HARI KARYA FOTOGRAFI",
             subtitleText = "CERIA DALAM SETIAP BIDIKAN",
             defaultFilter = PhotoFilter.BRIGHT.name
+        ),
+        BoothThemeEntity(
+            id = "theme_21",
+            name = "Strip Kembar 3 Pose (2×3)",
+            category = "Multi-Pose",
+            stylePreset = FrameStylePreset.STRIP_DUAL_3.name,
+            aspectRatio = AspectRatioPreset.RATIO_2_3.name,
+            primaryColorHex = "#15171E",
+            accentColorHex = "#F2B84B",
+            textColorHex = "#F7F5F0",
+            titleText = "LENSABOOTH STRIP",
+            subtitleText = "PAMERAN FOTOGRAFI 2026",
+            duplicateDualStrip = true
+        ),
+        BoothThemeEntity(
+            id = "theme_22",
+            name = "Kolase 4 Pose (2×2)",
+            category = "Multi-Pose",
+            stylePreset = FrameStylePreset.COLLAGE_2X2.name,
+            aspectRatio = AspectRatioPreset.RATIO_2_3.name,
+            primaryColorHex = "#FAF7F2",
+            accentColorHex = "#C98A2E",
+            textColorHex = "#1E222B",
+            titleText = "MOMEN 4 POSE",
+            subtitleText = "KLUB FOTOGRAFI SEKOLAH"
         )
     )
 }

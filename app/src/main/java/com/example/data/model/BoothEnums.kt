@@ -41,7 +41,8 @@ enum class AspectRatioPreset(
 ) {
     RATIO_3_2("3:2 Lanskap", 1800, 1200),
     RATIO_4_5("4:5 Potret", 1200, 1500),
-    RATIO_1_1("1:1 Persegi", 1440, 1440)
+    RATIO_1_1("1:1 Persegi", 1440, 1440),
+    RATIO_2_3("2:3 Strip / 4R", 1200, 1800)
 }
 
 enum class PhotoFilter(val label: String) {
@@ -73,5 +74,7 @@ enum class FrameStylePreset(val label: String) {
     MINIMAL_WHITE("Minimalis Putih"),
     EDITORIAL_MAGAZINE("Editorial Majalah"),
     NEON_STUDIO("Studio Modern"),
+    STRIP_DUAL_3("Strip Kembar 3 Pose"),
+    COLLAGE_2X2("Kolase 4 Pose (2×2)"),
     CUSTOM_PNG("Frame PNG Kustom")
 }

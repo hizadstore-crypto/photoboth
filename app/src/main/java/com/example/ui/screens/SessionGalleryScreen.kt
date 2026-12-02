@@ -16,9 +16,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudSync
@@ -27,6 +30,7 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -34,6 +38,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -73,6 +78,7 @@ private enum class GalleryFilter(val label: String) {
 fun SessionGalleryScreen(
     uiState: BoothUiState,
     onOpenPhotoQr: (Long) -> Unit,
+    onOpenSlideshow: () -> Unit,
     onPrintPhoto: (BoothPhotoEntity) -> Unit,
     onPrintLatestBatch: (List<BoothPhotoEntity>) -> Unit,
     onRetrySingle: (Long) -> Unit,
@@ -97,9 +103,10 @@ fun SessionGalleryScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Clean Studio Header + Slideshow icon button
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -111,19 +118,47 @@ fun SessionGalleryScreen(
                     style = MaterialTheme.typography.headlineLarge
                 )
                 Text(
-                    text = "${uiState.activeSession?.eventName.orEmpty()} • ${uiState.stats.total} foto (${uiState.stats.uploaded} terunggah)",
+                    text = "${uiState.stats.total} foto • ${uiState.stats.uploaded} terunggah ke Drive",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (uiState.stats.failed > 0 || uiState.stats.pending > 0) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                IconButton(
+                    onClick = onOpenSlideshow,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("gallery_slideshow_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Slideshow,
+                        contentDescription = "Buka Layar Tayang",
+                        tint = EditorialGold
+                    )
+                }
+            }
+        }
+
+        // Dedicated proportional action bar (only shown when photos or pending items exist)
+        val hasRetry = uiState.stats.failed > 0 || uiState.stats.pending > 0
+        if (hasRetry || uiState.sessionPhotos.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (hasRetry) {
                     Button(
                         onClick = onRetryAllFailed,
                         modifier = Modifier
+                            .weight(1f)
                             .height(48.dp)
                             .testTag("gallery_retry_all_button"),
+                        shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = EditorialGold,
                             contentColor = EditorialGoldDeep
@@ -141,8 +176,10 @@ fun SessionGalleryScreen(
                             onPrintLatestBatch(uiState.sessionPhotos.take(count))
                         },
                         modifier = Modifier
+                            .weight(1f)
                             .height(48.dp)
-                            .testTag("gallery_batch_print_button")
+                            .testTag("gallery_batch_print_button"),
+                        shape = RoundedCornerShape(14.dp)
                     ) {
                         Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
@@ -152,12 +189,12 @@ fun SessionGalleryScreen(
             }
         }
 
-        // Filter Chips
-        Row(
+        // Horizontally scrollable Filter Chips (never cramped on phones)
+        LazyRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            GalleryFilter.entries.forEach { filter ->
+            items(GalleryFilter.entries) { filter ->
                 val badgeCount = when (filter) {
                     GalleryFilter.ALL -> uiState.stats.total
                     GalleryFilter.UPLOADED -> uiState.stats.uploaded
@@ -167,7 +204,7 @@ fun SessionGalleryScreen(
                 FilterChip(
                     selected = selectedFilter == filter,
                     onClick = { selectedFilter = filter },
-                    label = { Text("${filter.label} ($badgeCount)") }
+                    label = { Text("${filter.label} ($badgeCount)", maxLines = 1) }
                 )
             }
         }

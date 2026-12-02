@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,12 +18,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.CloudDone
@@ -31,6 +35,8 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SettingsRemote
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -39,9 +45,11 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -69,11 +77,13 @@ import com.example.ui.theme.StudioTeal
 @Composable
 fun SettingsScreen(
     uiState: BoothUiState,
+    onBack: () -> Unit,
     onUpdateSettings: ((BoothSettings) -> BoothSettings) -> Unit,
     onSelectWatchFolder: (Uri, String) -> Unit,
     onRequestDriveSignIn: () -> Unit,
     onDisconnectDrive: () -> Unit,
     onReconnectCamera: () -> Unit,
+    onRegenerateRemoteToken: () -> Unit,
     onCleanLocalOriginals: () -> Unit,
     onPurgeExpiredDrive: () -> Unit
 ) {
@@ -98,6 +108,7 @@ fun SettingsScreen(
     var ftpPortText by remember(settings.ftpPort) { mutableStateOf(settings.ftpPort.toString()) }
     var ftpUserText by remember(settings.ftpUsername) { mutableStateOf(settings.ftpUsername) }
     var ftpPassText by remember(settings.ftpPassword) { mutableStateOf(settings.ftpPassword) }
+    var remotePortText by remember(settings.remoteShutterPort) { mutableStateOf(settings.remoteShutterPort.toString()) }
     var driveRootText by remember(settings.driveRootFolderName) { mutableStateOf(settings.driveRootFolderName) }
     var pinText by remember(settings.adminPin) { mutableStateOf(settings.adminPin) }
 
@@ -106,13 +117,44 @@ fun SettingsScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 14.dp),
+            .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text(
-            text = "Pengaturan Admin & Perangkat",
-            style = MaterialTheme.typography.headlineLarge
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("settings_back_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Kembali",
+                        tint = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+            Column {
+                Text(
+                    text = "Pengaturan",
+                    style = MaterialTheme.typography.headlineMedium
+                )
+                Text(
+                    text = "Kamera, Remote Shutter, Drive & Cetak",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
 
         // 1. Camera Source & Sony A6400 Intake Settings (F-01..F-06, F-50, F-64)
         SettingsSectionCard(
@@ -217,9 +259,87 @@ fun SettingsScreen(
             }
         }
 
-        // 2. Google Drive & Privacy Retention Settings (F-30..F-36, F-51, F-62)
+        // 1B. Remote Shutter (Wi-Fi & Bluetooth)
         SettingsSectionCard(
-            title = "Google Drive & Masa Simpan (F-30, F-62)",
+            title = "Rana Jarak Jauh (Wi-Fi & Bluetooth)",
+            icon = Icons.Default.SettingsRemote
+        ) {
+            SettingsSwitchRow(
+                title = "Remote Shutter Wi-Fi (HP Kedua)",
+                subtitle = "Aktifkan server tombol POTRET lokal yang bisa dibuka lewat browser HP lain tanpa aplikasi tambahan",
+                checked = settings.remoteShutterEnabled,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(remoteShutterEnabled = v) } }
+            )
+
+            if (settings.remoteShutterEnabled) {
+                OutlinedTextField(
+                    value = remotePortText,
+                    onValueChange = {
+                        remotePortText = it.filter(Char::isDigit).take(5)
+                        remotePortText.toIntOrNull()?.takeIf { p -> p in 1024..65535 }?.let { validPort ->
+                            onUpdateSettings { s -> s.copy(remoteShutterPort = validPort) }
+                        }
+                    },
+                    label = { Text("Port Server Remote (Default 8088)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                val rs = uiState.remoteShutterState
+                Text(
+                    text = if (rs.isRunning) {
+                        "Aktif: http://${rs.hostIp}:${rs.port}  •  Kode: ${rs.accessToken}"
+                    } else {
+                        rs.statusMessage
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (rs.isRunning) StatusEmerald else EditorialGold
+                )
+                if (rs.isRunning) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                cm?.setPrimaryClip(ClipData.newPlainText("Remote Shutter URL", rs.connectUrl))
+                                Toast.makeText(context, "Link remote disalin", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("settings_copy_remote_url_button")
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Salin Link")
+                        }
+                        OutlinedButton(
+                            onClick = onRegenerateRemoteToken,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("settings_regen_remote_token_button")
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Kode Baru")
+                        }
+                    }
+                }
+            }
+
+            SettingsSwitchRow(
+                title = "Remote Shutter Bluetooth / Tombol Volume",
+                subtitle = "Gunakan tombol shutter Bluetooth (seperti AB Shutter 3) atau tombol Volume untuk memotret di layar Booth",
+                checked = settings.bluetoothVolumeShutterEnabled,
+                onCheckedChange = { v -> onUpdateSettings { it.copy(bluetoothVolumeShutterEnabled = v) } }
+            )
+        }
+
+        // 2. Google Drive & Privacy Retention Settings
+        SettingsSectionCard(
+            title = "Google Drive & Masa Simpan",
             icon = if (uiState.isDriveTokenValid) Icons.Default.CloudDone else Icons.Default.CloudOff
         ) {
             if (uiState.isDriveTokenValid) {
@@ -346,10 +466,15 @@ fun SettingsScreen(
             )
 
             Text(
-                text = "Masa Simpan Otomatis di Google Drive (F-62)",
+                text = "Masa Simpan Otomatis di Google Drive",
                 style = MaterialTheme.typography.labelLarge
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 listOf(7, 14, 30).forEach { days ->
                     FilterChip(
                         selected = settings.photoRetentionDays == days,
@@ -367,9 +492,9 @@ fun SettingsScreen(
             }
         }
 
-        // 3. Printing Settings for Epson L5290 A4 (F-42, F-44)
+        // 3. Printing Settings for A4
         SettingsSectionCard(
-            title = "Cetak Epson L5290 & Layout A4 (F-42, F-44)",
+            title = "Cetak Printer & Layout A4",
             icon = Icons.Default.Print
         ) {
             SettingsSwitchRow(
@@ -380,7 +505,12 @@ fun SettingsScreen(
             )
 
             Text("Layout Cetak Kertas A4", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 PrintLayout.entries.forEach { layout ->
                     FilterChip(
                         selected = settings.printLayout == layout,
@@ -398,7 +528,7 @@ fun SettingsScreen(
             )
         }
 
-        // 4. Kiosk Mode, PIN Lock & Timers (F-50, F-52, F-53)
+        // 4. Kiosk Mode, PIN Lock & Timers
         SettingsSectionCard(
             title = "Kiosk, Kunci PIN & Jeda Otomatis",
             icon = Icons.Default.Lock
@@ -432,7 +562,12 @@ fun SettingsScreen(
             )
 
             Text("Hitung Mundur Pose Mode Mandiri", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 listOf(0, 3, 5).forEach { sec ->
                     FilterChip(
                         selected = settings.countdownSeconds == sec,
@@ -443,7 +578,12 @@ fun SettingsScreen(
             }
 
             Text("Jeda Otomatis Kembali dari Layar QR", style = MaterialTheme.typography.labelLarge)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 listOf(10, 20, 30, 0).forEach { sec ->
                     FilterChip(
                         selected = settings.qrAutoReturnSeconds == sec,

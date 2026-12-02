@@ -42,14 +42,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.BurstMode
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.SettingsRemote
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -78,6 +81,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
@@ -99,23 +103,34 @@ import com.example.data.model.OperationMode
 import com.example.data.model.PhotoFilter
 import com.example.ui.BoothUiState
 import com.example.ui.components.PinPadDialog
+import com.example.ui.components.RemoteShutterDialog
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.EditorialGold
 import com.example.ui.theme.EditorialGoldDeep
 import com.example.ui.theme.StatusAmber
+import com.example.ui.theme.StatusEmerald
 import com.example.ui.theme.StudioTeal
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.io.File
+import kotlin.coroutines.resume
 import kotlin.math.min
 
 @Composable
 fun BoothCaptureScreen(
     uiState: BoothUiState,
+    remoteTriggerTick: Int,
     onCapturedFile: (File) -> Unit,
+    onCapturedMultiPose: (List<File>) -> Unit,
+    onClearPendingMultiPose: () -> Unit,
     onImportPhotoUri: (Uri) -> Unit,
     onToggleFrontCamera: () -> Unit,
     onSelectFilter: (PhotoFilter) -> Unit,
+    onToggleRemoteShutter: (Boolean) -> Unit,
+    onToggleBluetoothShutter: (Boolean) -> Unit,
+    onRegenerateRemoteToken: () -> Unit,
     onReconnectCamera: () -> Unit,
     onOpenGallery: () -> Unit,
     onExitToHome: () -> Unit
@@ -144,8 +159,20 @@ fun BoothCaptureScreen(
     var countdownRemaining by remember { mutableIntStateOf(0) }
     var showFlash by remember { mutableStateOf(false) }
     var showExitPinDialog by remember { mutableStateOf(false) }
+    var showRemoteDialog by remember { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf<String?>(null) }
     var cameraResetTrigger by remember { mutableIntStateOf(0) }
+
+    // Multi-pose sequence state
+    var isCapturingSequence by remember { mutableStateOf(false) }
+    var currentPoseNumber by remember { mutableIntStateOf(0) }
+    var totalPosesInSequence by remember { mutableIntStateOf(1) }
+    var sequenceStatusText by remember { mutableStateOf<String?>(null) }
+    var capturedPoseFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+    var activeCaptureJob by remember { mutableStateOf<Job?>(null) }
+    var lastHandledRemoteTick by remember { mutableIntStateOf(remoteTriggerTick) }
+
+    val requiredPoseCount = uiState.activeTheme?.requiredPoseCount ?: 1
 
     val cameraController = remember(context) {
         LifecycleCameraController(context).apply {
@@ -156,50 +183,98 @@ fun BoothCaptureScreen(
         }
     }
 
+    fun cancelMultiPoseSequence() {
+        activeCaptureJob?.cancel()
+        activeCaptureJob = null
+        isCapturingSequence = false
+        countdownRemaining = 0
+        currentPoseNumber = 0
+        sequenceStatusText = null
+        capturedPoseFiles = emptyList()
+    }
+
     fun triggerTabletCapture() {
-        if (uiState.isProcessingPhoto || countdownRemaining > 0) return
+        if (uiState.isProcessingPhoto || countdownRemaining > 0 || isCapturingSequence) return
+        if (uiState.settings.cameraSource != CameraSource.TABLET_CAMERA) {
+            cameraError = "Rana jarak jauh memicu Kamera HP/Tablet. Untuk Sony A6400, gunakan rana kamera Sony atau ubah sumber kamera di Admin."
+            return
+        }
         if (!hasCameraPermission) {
             permissionLauncher.launch(Manifest.permission.CAMERA)
             return
         }
-        val useCountdown = uiState.settings.operationMode == OperationMode.SELF_SERVICE &&
-            uiState.settings.countdownSeconds > 0
 
-        scope.launch {
-            if (useCountdown) {
-                for (sec in uiState.settings.countdownSeconds downTo 1) {
-                    countdownRemaining = sec
-                    delay(1000L)
-                }
-                countdownRemaining = 0
-            }
+        val targetPoses = (uiState.activeTheme?.requiredPoseCount ?: 1).coerceAtLeast(1)
+        val configuredCountdown = uiState.settings.countdownSeconds
+        val useCountdownSingle = uiState.settings.operationMode == OperationMode.SELF_SERVICE &&
+            configuredCountdown > 0
 
-            showFlash = true
-            val outDir = File(context.filesDir, "incoming").apply { mkdirs() }
-            val photoFile = File(outDir, "CAM_${System.currentTimeMillis()}.jpg")
-            val outputOptions = ImageCapture.OutputFileOptions.Builder(photoFile).build()
-
-            runCatching {
-                cameraController.takePicture(
-                    outputOptions,
-                    ContextCompat.getMainExecutor(context),
-                    object : ImageCapture.OnImageSavedCallback {
-                        override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                            cameraError = null
-                            onCapturedFile(photoFile)
-                        }
-
-                        override fun onError(exception: ImageCaptureException) {
-                            cameraError = "Gagal mengambil foto: ${exception.localizedMessage ?: "Kamera belum siap"}"
-                        }
+        activeCaptureJob = scope.launch {
+            isCapturingSequence = true
+            totalPosesInSequence = targetPoses
+            capturedPoseFiles = emptyList()
+            sequenceStatusText = null
+            cameraError = null
+            try {
+                val results = mutableListOf<File>()
+                for (poseIdx in 1..targetPoses) {
+                    currentPoseNumber = poseIdx
+                    val countdownSec = if (targetPoses > 1) {
+                        if (poseIdx == 1) configuredCountdown.coerceAtLeast(2) else 2
+                    } else if (useCountdownSingle) {
+                        configuredCountdown
+                    } else {
+                        0
                     }
-                )
-            }.onFailure { err ->
-                cameraError = "Kamera belum siap: ${err.localizedMessage}"
-            }
 
-            delay(180L)
-            showFlash = false
+                    if (countdownSec > 0) {
+                        for (sec in countdownSec downTo 1) {
+                            countdownRemaining = sec
+                            delay(1000L)
+                        }
+                        countdownRemaining = 0
+                    }
+
+                    showFlash = true
+                    val shotResult = captureOneTabletPhoto(context, cameraController)
+                    delay(180L)
+                    showFlash = false
+
+                    val photoFile = shotResult.getOrElse { err ->
+                        cameraError = "Gagal mengambil pose $poseIdx: ${err.localizedMessage ?: "Kamera belum siap"}"
+                        return@launch
+                    }
+
+                    results.add(photoFile)
+                    capturedPoseFiles = results.toList()
+
+                    if (poseIdx < targetPoses) {
+                        sequenceStatusText = "Pose $poseIdx/$targetPoses tersimpan! Ganti gaya untuk pose ${poseIdx + 1}..."
+                        delay(1100L)
+                        sequenceStatusText = null
+                    }
+                }
+
+                if (targetPoses == 1 && results.size == 1) {
+                    onCapturedFile(results.first())
+                } else if (results.isNotEmpty()) {
+                    onCapturedMultiPose(results)
+                }
+            } finally {
+                isCapturingSequence = false
+                countdownRemaining = 0
+                currentPoseNumber = 0
+                sequenceStatusText = null
+                capturedPoseFiles = emptyList()
+                activeCaptureJob = null
+            }
+        }
+    }
+
+    LaunchedEffect(remoteTriggerTick) {
+        if (remoteTriggerTick > lastHandledRemoteTick) {
+            lastHandledRemoteTick = remoteTriggerTick
+            triggerTabletCapture()
         }
     }
 
@@ -241,6 +316,7 @@ fun BoothCaptureScreen(
                             onExitToHome()
                         }
                     },
+                    onOpenRemoteDialog = { showRemoteDialog = true },
                     onOpenGallery = onOpenGallery
                 )
             }
@@ -306,9 +382,47 @@ fun BoothCaptureScreen(
             }
         }
 
-        // Countdown Overlay for Self-Service Mode
+        // Pending multi-pose buffer bar (for external camera / manual import mode)
+        if (uiState.pendingMultiPosePaths.isNotEmpty() && requiredPoseCount > 1 && !isCapturingSequence) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp, vertical = 112.dp),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.95f),
+                border = BorderStroke(1.dp, EditorialGold)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.BurstMode,
+                        contentDescription = null,
+                        tint = EditorialGold
+                    )
+                    Text(
+                        text = "Pose ${uiState.pendingMultiPosePaths.size} / $requiredPoseCount siap — ambil foto berikutnya",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    OutlinedButton(
+                        onClick = onClearPendingMultiPose,
+                        modifier = Modifier
+                            .height(40.dp)
+                            .testTag("booth_reset_multipose_button")
+                    ) {
+                        Text("Reset")
+                    }
+                }
+            }
+        }
+
+        // Countdown & Multi-Pose Live Sequence Overlay
         AnimatedVisibility(
-            visible = countdownRemaining > 0,
+            visible = countdownRemaining > 0 || sequenceStatusText != null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize()
@@ -319,18 +433,82 @@ fun BoothCaptureScreen(
                     .background(Color.Black.copy(alpha = 0.45f)),
                 contentAlignment = Alignment.Center
             ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "$countdownRemaining",
-                        fontSize = 132.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = EditorialGold
-                    )
-                    Text(
-                        text = "SENYUM KE KAMERA!",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = Color.White
-                    )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(24.dp)
+                ) {
+                    if (totalPosesInSequence > 1 && currentPoseNumber > 0) {
+                        StatusPill(
+                            label = "POSE $currentPoseNumber DARI $totalPosesInSequence",
+                            icon = Icons.Default.BurstMode,
+                            tint = EditorialGold
+                        )
+                    }
+                    if (countdownRemaining > 0) {
+                        Text(
+                            text = "$countdownRemaining",
+                            fontSize = 132.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = EditorialGold
+                        )
+                        Text(
+                            text = if (totalPosesInSequence > 1) {
+                                "SIAP POSE $currentPoseNumber!"
+                            } else {
+                                "SENYUM KE KAMERA!"
+                            },
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = Color.White
+                        )
+                    } else if (!sequenceStatusText.isNullOrBlank()) {
+                        Surface(
+                            shape = MaterialTheme.shapes.large,
+                            color = Color.Black.copy(alpha = 0.78f),
+                            border = BorderStroke(1.dp, EditorialGold)
+                        ) {
+                            Text(
+                                text = sequenceStatusText.orEmpty(),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = Color.White,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)
+                            )
+                        }
+                    }
+
+                    if (capturedPoseFiles.isNotEmpty()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            capturedPoseFiles.forEachIndexed { idx, f ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .border(2.dp, EditorialGold, RoundedCornerShape(8.dp))
+                                ) {
+                                    AsyncImage(
+                                        model = f,
+                                        contentDescription = "Hasil pose ${idx + 1}",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (totalPosesInSequence > 1) {
+                        OutlinedButton(
+                            onClick = { cancelMultiPoseSequence() },
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("booth_cancel_multipose_button")
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = null, tint = Color.White)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Batalkan Sesi Pose", color = Color.White)
+                        }
+                    }
                 }
             }
         }
@@ -368,7 +546,11 @@ fun BoothCaptureScreen(
                     ) {
                         CircularProgressIndicator(color = EditorialGold)
                         Text(
-                            text = "Memasang Bingkai Tema...",
+                            text = if (requiredPoseCount > 1) {
+                                "Menyusun $requiredPoseCount Pose ke Bingkai..."
+                            } else {
+                                "Memasang Bingkai Tema..."
+                            },
                             style = MaterialTheme.typography.titleLarge
                         )
                         Text(
@@ -393,82 +575,191 @@ fun BoothCaptureScreen(
             }
         )
     }
+
+    if (showRemoteDialog) {
+        RemoteShutterDialog(
+            remoteShutterEnabled = uiState.settings.remoteShutterEnabled,
+            bluetoothShutterEnabled = uiState.settings.bluetoothVolumeShutterEnabled,
+            remoteState = uiState.remoteShutterState,
+            onToggleRemoteShutter = onToggleRemoteShutter,
+            onToggleBluetoothShutter = onToggleBluetoothShutter,
+            onRegenerateToken = onRegenerateRemoteToken,
+            onDismiss = { showRemoteDialog = false }
+        )
+    }
+}
+
+private suspend fun captureOneTabletPhoto(
+    context: android.content.Context,
+    cameraController: LifecycleCameraController
+): Result<File> = suspendCancellableCoroutine { cont ->
+    val outDir = File(context.filesDir, "incoming").apply { mkdirs() }
+    val photoFile = File(outDir, "CAM_${System.currentTimeMillis()}.jpg")
+    val outputOptions = ImageCapture.OutputFileOptions.Builder(photoFile).build()
+    try {
+        cameraController.takePicture(
+            outputOptions,
+            ContextCompat.getMainExecutor(context),
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                    if (cont.isActive) cont.resume(Result.success(photoFile))
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    if (cont.isActive) cont.resume(Result.failure(exception))
+                }
+            }
+        )
+    } catch (e: Exception) {
+        if (cont.isActive) cont.resume(Result.failure(e))
+    }
 }
 
 @Composable
 private fun BoothTopHud(
     uiState: BoothUiState,
     onBack: () -> Unit,
+    onOpenRemoteDialog: () -> Unit,
     onOpenGallery: () -> Unit
 ) {
-    Row(
+    val requiredPoses = uiState.activeTheme?.requiredPoseCount ?: 1
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(Color.Black.copy(alpha = 0.56f))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color.Black.copy(alpha = 0.70f),
+                        Color.Black.copy(alpha = 0.25f),
+                        Color.Transparent
+                    )
+                )
+            )
+            .padding(horizontal = 12.dp, vertical = 12.dp)
     ) {
         Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("booth_back_button")
-            ) {
-                Icon(
-                    imageVector = if (uiState.settings.kioskModeEnabled) Icons.Default.Lock else Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Kembali ke Beranda",
-                    tint = Color.White
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = uiState.activeSession?.eventName ?: "Sesi Photobooth",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${uiState.settings.operationMode.label} • ${uiState.activeTheme?.name.orEmpty()}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = EditorialGold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.width(6.dp))
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val queueCount = uiState.stats.pending + uiState.stats.failed
-            StatusPill(
-                label = if (queueCount > 0) "Antre: $queueCount" else "Drive: ${uiState.stats.uploaded}",
-                icon = Icons.Default.CloudQueue,
-                tint = if (uiState.stats.failed > 0) StatusAmber else StudioTeal,
-                onClick = if (uiState.settings.operationMode == OperationMode.OPERATOR) onOpenGallery else null
-            )
-            if (uiState.settings.operationMode == OperationMode.OPERATOR) {
+            // Left: Clean circular frosted back/lock button
+            Surface(
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+            ) {
                 IconButton(
-                    onClick = onOpenGallery,
+                    onClick = onBack,
                     modifier = Modifier
                         .size(48.dp)
-                        .testTag("booth_gallery_button")
+                        .testTag("booth_back_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.PhotoLibrary,
-                        contentDescription = "Galeri Sesi",
+                        imageVector = if (uiState.settings.kioskModeEnabled) Icons.Default.Lock else Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Kembali ke Beranda",
                         tint = Color.White
                     )
+                }
+            }
+
+            // Center: Minimal active theme & pose pill
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color.Black.copy(alpha = 0.48f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(horizontal = 10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = uiState.activeTheme?.name.orEmpty().ifBlank { "LensaBooth" },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (requiredPoses > 1) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(EditorialGold.copy(alpha = 0.22f))
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "${requiredPoses} Pose",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = EditorialGold,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Right: Clean circular frosted icon actions (Remote + Gallery)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.45f),
+                    border = BorderStroke(
+                        1.dp,
+                        if (uiState.remoteShutterState.isRunning) StatusEmerald.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.14f)
+                    )
+                ) {
+                    Box {
+                        IconButton(
+                            onClick = onOpenRemoteDialog,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("booth_remote_shutter_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SettingsRemote,
+                                contentDescription = "Rana Jarak Jauh",
+                                tint = if (uiState.remoteShutterState.isRunning) StatusEmerald else Color.White
+                            )
+                        }
+                        if (uiState.remoteShutterState.isRunning) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(10.dp)
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(StatusEmerald)
+                            )
+                        }
+                    }
+                }
+
+                if (uiState.settings.operationMode == OperationMode.OPERATOR) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                    ) {
+                        IconButton(
+                            onClick = onOpenGallery,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("booth_gallery_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PhotoLibrary,
+                                contentDescription = "Galeri Sesi",
+                                tint = Color.White
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -937,105 +1228,45 @@ private fun BoothControlsPanel(
 ) {
     val isSelfService = uiState.settings.operationMode == OperationMode.SELF_SERVICE
     val isTabletCam = uiState.settings.cameraSource == CameraSource.TABLET_CAMERA
+    val requiredPoses = uiState.activeTheme?.requiredPoseCount ?: 1
 
     Surface(
         modifier = modifier,
-        color = MaterialTheme.colorScheme.surface
+        color = MaterialTheme.colorScheme.background
     ) {
         if (isVertical) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(18.dp),
+                    .padding(horizontal = 20.dp, vertical = 22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = if (isSelfService) "MODE MANDIRI" else "KONTROL OPERATOR",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = EditorialGold
-                    )
-                    if (!isSelfService) {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            PhotoFilter.entries.forEach { filter ->
-                                FilterChip(
-                                    selected = uiState.selectedFilter == filter,
-                                    onClick = { onSelectFilter(filter) },
-                                    label = { Text(filter.label) },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
+                if (!isSelfService) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        PhotoFilter.entries.forEach { filter ->
+                            MinimalFilterPill(
+                                label = filter.label,
+                                selected = uiState.selectedFilter == filter,
+                                onClick = { onSelectFilter(filter) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
                         }
                     }
+                } else {
+                    Spacer(modifier = Modifier.height(8.dp))
                 }
 
                 if (isTabletCam) {
                     ShutterCircleButton(
-                        label = if (isSelfService) "SENTUH\nPOTRET" else "POTRET",
+                        poseCount = requiredPoses,
                         enabled = !uiState.isProcessingPhoto,
                         onClick = onShutterClick
                     )
-                }
-
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (isTabletCam) {
-                        OutlinedButton(
-                            onClick = onToggleFrontCamera,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("booth_flip_camera_button")
-                        ) {
-                            Icon(Icons.Default.Cameraswitch, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Putar Kamera")
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = onImportClick,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("booth_import_photo_button")
-                    ) {
-                        Icon(Icons.Default.AddPhotoAlternate, contentDescription = null)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Impor Foto")
-                    }
-                }
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                if (!isSelfService) {
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(horizontal = 2.dp)
-                    ) {
-                        items(PhotoFilter.entries) { filter ->
-                            FilterChip(
-                                selected = uiState.selectedFilter == filter,
-                                onClick = { onSelectFilter(filter) },
-                                label = { Text(filter.label, maxLines = 1) }
-                            )
-                        }
-                    }
                 }
 
                 Row(
@@ -1043,32 +1274,72 @@ private fun BoothControlsPanel(
                     horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedButton(
+                    CameraActionIconButton(
+                        icon = Icons.Default.AddPhotoAlternate,
+                        label = "Impor",
                         onClick = onImportClick,
-                        modifier = Modifier
-                            .height(52.dp)
-                            .testTag("booth_import_photo_button")
-                    ) {
-                        Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Impor Foto")
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Impor")
+                        testTag = "booth_import_photo_button"
+                    )
+                    if (isTabletCam) {
+                        CameraActionIconButton(
+                            icon = Icons.Default.Cameraswitch,
+                            label = "Putar",
+                            onClick = onToggleFrontCamera,
+                            testTag = "booth_flip_camera_button"
+                        )
                     }
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (!isSelfService) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp)
+                    ) {
+                        items(PhotoFilter.entries) { filter ->
+                            MinimalFilterPill(
+                                label = filter.label,
+                                selected = uiState.selectedFilter == filter,
+                                onClick = { onSelectFilter(filter) }
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CameraActionIconButton(
+                        icon = Icons.Default.AddPhotoAlternate,
+                        label = "Impor",
+                        onClick = onImportClick,
+                        testTag = "booth_import_photo_button"
+                    )
 
                     if (isTabletCam) {
                         ShutterCircleButton(
-                            label = if (isSelfService) "POTRET" else "",
+                            poseCount = requiredPoses,
                             enabled = !uiState.isProcessingPhoto,
                             onClick = onShutterClick
                         )
 
-                        OutlinedButton(
+                        CameraActionIconButton(
+                            icon = Icons.Default.Cameraswitch,
+                            label = "Putar",
                             onClick = onToggleFrontCamera,
-                            modifier = Modifier
-                                .height(52.dp)
-                                .testTag("booth_flip_camera_button")
-                        ) {
-                            Icon(Icons.Default.Cameraswitch, contentDescription = "Putar Kamera")
-                        }
+                            testTag = "booth_flip_camera_button"
+                        )
                     }
                 }
             }
@@ -1077,16 +1348,87 @@ private fun BoothControlsPanel(
 }
 
 @Composable
-private fun ShutterCircleButton(
+private fun MinimalFilterPill(
     label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(999.dp),
+        color = if (selected) EditorialGold.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) EditorialGold else MaterialTheme.colorScheme.outlineVariant
+        )
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 14.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (selected) EditorialGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun CameraActionIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            IconButton(
+                onClick = onClick,
+                modifier = Modifier
+                    .size(52.dp)
+                    .testTag(testTag)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun ShutterCircleButton(
+    poseCount: Int,
     enabled: Boolean,
     onClick: () -> Unit
 ) {
     Box(
         modifier = Modifier
-            .size(92.dp)
+            .size(82.dp)
             .clip(CircleShape)
-            .border(4.dp, Color.White, CircleShape)
+            .border(3.5.dp, Color.White, CircleShape)
             .padding(6.dp)
             .clip(CircleShape)
             .background(if (enabled) EditorialGold else Color.Gray)
@@ -1094,20 +1436,19 @@ private fun ShutterCircleButton(
             .testTag("booth_shutter_button"),
         contentAlignment = Alignment.Center
     ) {
-        if (label.isNotBlank()) {
+        if (poseCount > 1) {
             Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
+                text = "${poseCount}x",
+                style = MaterialTheme.typography.titleLarge,
                 color = EditorialGoldDeep,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
+                fontWeight = FontWeight.ExtraBold
             )
         } else {
             Icon(
                 imageVector = Icons.Default.CameraAlt,
                 contentDescription = "Potret Sekarang",
                 tint = EditorialGoldDeep,
-                modifier = Modifier.size(34.dp)
+                modifier = Modifier.size(30.dp)
             )
         }
     }
