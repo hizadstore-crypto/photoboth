@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.app.Activity
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
@@ -71,7 +72,9 @@ data class BoothUiState(
     val isProcessingPhoto: Boolean = false,
     val lastProcessingMs: Long = 0L,
     val selectedFilter: PhotoFilter = PhotoFilter.NONE,
-    val isPrinterAvailable: Boolean = true
+    val isPrinterAvailable: Boolean = true,
+    val appPackageName: String = "",
+    val appSigningSha1: String = ""
 ) {
     val isCameraReady: Boolean
         get() = when (settings.cameraSource) {
@@ -87,6 +90,14 @@ sealed class BoothEvent {
     data class OpenQrShare(val photoId: Long) : BoothEvent()
     data class ShowMessage(val message: String) : BoothEvent()
     data class LaunchDriveConsent(val pendingIntent: PendingIntent) : BoothEvent()
+    data class LaunchPrint(
+        val photoIds: List<Long>,
+        val photoFiles: List<File>,
+        val layout: PrintLayout,
+        val showCutLines: Boolean,
+        val jobName: String,
+        val successMessage: String
+    ) : BoothEvent()
 }
 
 class BoothViewModel(
@@ -110,6 +121,8 @@ class BoothViewModel(
     private val _driveQuotaSummary = MutableStateFlow("")
     private val _isDriveQuotaWarning = MutableStateFlow(false)
     private val _storageMb = MutableStateFlow(repository.getAvailableStorageMb())
+    private val appPackageName: String = repository.driveAuthManager.getPackageName()
+    private val appSigningSha1: String = repository.driveAuthManager.getAppSigningSha1()
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private val sessionPhotosFlow = repository.activeSession.flatMapLatest { session ->
@@ -198,7 +211,9 @@ class BoothViewModel(
             isProcessingPhoto = rt.isProcessing,
             lastProcessingMs = rt.lastMs,
             selectedFilter = rt.filter,
-            isPrinterAvailable = printManager.isPrintServiceAvailable()
+            isPrinterAvailable = printManager.isPrintServiceAvailable(),
+            appPackageName = appPackageName,
+            appSigningSha1 = appSigningSha1
         )
     }.stateIn(
         scope = viewModelScope,
@@ -398,44 +413,74 @@ class BoothViewModel(
     fun printSinglePhoto(photo: BoothPhotoEntity) {
         val settings = uiState.value.settings
         val file = File(photo.processedPath)
-        val result = printManager.printPhotosA4(
-            photoFiles = listOf(file),
-            layout = settings.printLayout,
-            showCutLines = settings.printCutLines,
-            jobName = "LensaBooth_Foto_${photo.sequenceNumber}"
-        )
         viewModelScope.launch {
+            if (!file.exists()) {
+                _events.emit(BoothEvent.ShowMessage("Berkas foto tidak ditemukan untuk dicetak."))
+                return@launch
+            }
+            _events.emit(
+                BoothEvent.LaunchPrint(
+                    photoIds = listOf(photo.id),
+                    photoFiles = listOf(file),
+                    layout = settings.printLayout,
+                    showCutLines = settings.printCutLines,
+                    jobName = "LensaBooth_Foto_${photo.sequenceNumber}",
+                    successMessage = "Dikirim ke layanan cetak A4 (${settings.printLayout.label})"
+                )
+            )
+        }
+    }
+
+    fun printBatchPhotos(photos: List<BoothPhotoEntity>) {
+        val settings = uiState.value.settings
+        val validPairs = photos.mapNotNull { photo ->
+            val file = File(photo.processedPath)
+            if (file.exists()) photo.id to file else null
+        }
+        viewModelScope.launch {
+            if (validPairs.isEmpty()) {
+                _events.emit(BoothEvent.ShowMessage("Tidak ada berkas foto yang siap dicetak."))
+                return@launch
+            }
+            _events.emit(
+                BoothEvent.LaunchPrint(
+                    photoIds = validPairs.map { it.first },
+                    photoFiles = validPairs.map { it.second },
+                    layout = settings.printLayout,
+                    showCutLines = settings.printCutLines,
+                    jobName = "LensaBooth_Batch_${validPairs.size}",
+                    successMessage = "${validPairs.size} foto dikirim ke cetak A4"
+                )
+            )
+        }
+    }
+
+    fun executePrintWithActivity(activity: Activity?, event: BoothEvent.LaunchPrint) {
+        viewModelScope.launch {
+            if (activity == null) {
+                _events.emit(BoothEvent.ShowMessage("Cetak gagal: layar aktif tidak ditemukan."))
+                return@launch
+            }
+            val result = printManager.printPhotosA4(
+                activity = activity,
+                photoFiles = event.photoFiles,
+                layout = event.layout,
+                showCutLines = event.showCutLines,
+                jobName = event.jobName
+            )
             result.onSuccess {
-                repository.markPhotoPrinted(photo.id)
-                _events.emit(BoothEvent.ShowMessage("Dikirim ke layanan cetak A4 (${settings.printLayout.label})"))
+                event.photoIds.forEach { repository.markPhotoPrinted(it) }
+                _events.emit(BoothEvent.ShowMessage(event.successMessage))
             }.onFailure { err ->
                 _events.emit(BoothEvent.ShowMessage("Cetak gagal: ${err.localizedMessage}. Foto tetap tersimpan aman."))
             }
         }
     }
 
-    fun printBatchPhotos(photos: List<BoothPhotoEntity>) {
-        val settings = uiState.value.settings
-        val files = photos.map { File(it.processedPath) }.filter { it.exists() }
-        val result = printManager.printPhotosA4(
-            photoFiles = files,
-            layout = settings.printLayout,
-            showCutLines = settings.printCutLines,
-            jobName = "LensaBooth_Batch_${files.size}"
-        )
-        viewModelScope.launch {
-            result.onSuccess {
-                photos.forEach { repository.markPhotoPrinted(it.id) }
-                _events.emit(BoothEvent.ShowMessage("${files.size} foto dikirim ke cetak A4"))
-            }.onFailure { err ->
-                _events.emit(BoothEvent.ShowMessage("Gagal mencetak: ${err.localizedMessage}"))
-            }
-        }
-    }
-
     fun retryAllFailedUploads() {
         viewModelScope.launch {
-            val token = repository.driveAuthManager.getOrRefreshAccessToken()
+            val savedEmail = uiState.value.settings.driveAccountEmail.takeIf { it.isNotBlank() }
+            val token = repository.driveAuthManager.getOrRefreshAccessToken(savedEmail)
             if (token == null) {
                 _isDriveTokenValid.value = false
                 _events.emit(BoothEvent.ShowMessage("Silakan login Google Drive terlebih dahulu di Pengaturan."))
@@ -449,7 +494,8 @@ class BoothViewModel(
 
     fun retrySinglePhotoUpload(photoId: Long) {
         viewModelScope.launch {
-            val token = repository.driveAuthManager.getOrRefreshAccessToken()
+            val savedEmail = uiState.value.settings.driveAccountEmail.takeIf { it.isNotBlank() }
+            val token = repository.driveAuthManager.getOrRefreshAccessToken(savedEmail)
             if (token == null) {
                 _isDriveTokenValid.value = false
                 _events.emit(BoothEvent.ShowMessage("Login Google Drive diperlukan untuk mengunggah."))
@@ -489,9 +535,15 @@ class BoothViewModel(
         networkMonitor.refresh()
     }
 
-    fun requestDriveSignIn() {
+    fun requestDriveSignIn(activity: Activity?) {
         viewModelScope.launch {
-            when (val outcome = repository.driveAuthManager.requestDriveAuthorization()) {
+            val savedEmail = uiState.value.settings.driveAccountEmail.takeIf { it.isNotBlank() }
+            val outcome = if (activity != null) {
+                repository.driveAuthManager.requestInteractiveDriveSignIn(activity, savedEmail)
+            } else {
+                repository.driveAuthManager.requestDriveAuthorization(activity = null, accountEmail = savedEmail)
+            }
+            when (outcome) {
                 is DriveAuthOutcome.Authorized -> {
                     _isDriveTokenValid.value = true
                     refreshDriveStatus()
@@ -508,9 +560,9 @@ class BoothViewModel(
         }
     }
 
-    fun handleDriveAuthIntentResult(data: Intent?) {
+    fun handleDriveAuthIntentResult(activity: Activity?, data: Intent?) {
         viewModelScope.launch {
-            when (val outcome = repository.driveAuthManager.handleAuthorizationResultIntent(data)) {
+            when (val outcome = repository.driveAuthManager.handleAuthorizationResultIntent(activity, data)) {
                 is DriveAuthOutcome.Authorized -> {
                     _isDriveTokenValid.value = true
                     refreshDriveStatus()
@@ -540,11 +592,14 @@ class BoothViewModel(
 
     fun refreshDriveStatus() {
         viewModelScope.launch {
+            val savedEmail = uiState.value.settings.driveAccountEmail.takeIf { it.isNotBlank() }
             val hasStored = repository.driveAuthManager.hasValidStoredToken()
             val token = if (hasStored) {
                 repository.driveAuthManager.getStoredTokenOrNull()
+            } else if (savedEmail != null) {
+                repository.driveAuthManager.getOrRefreshAccessToken(savedEmail)
             } else {
-                repository.driveAuthManager.getOrRefreshAccessToken()
+                null
             }
             val valid = !token.isNullOrBlank()
             _isDriveTokenValid.value = valid

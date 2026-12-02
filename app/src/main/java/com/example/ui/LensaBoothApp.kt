@@ -1,6 +1,8 @@
 package com.example.ui
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
@@ -92,6 +94,7 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
 
     var showSettingsPinDialog by remember { mutableStateOf(false) }
 
@@ -99,9 +102,9 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
-            viewModel.handleDriveAuthIntentResult(result.data)
+            viewModel.handleDriveAuthIntentResult(activity, result.data)
         } else {
-            viewModel.handleDriveAuthIntentResult(null)
+            viewModel.handleDriveAuthIntentResult(activity, null)
         }
     }
 
@@ -151,6 +154,9 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
                     }.onFailure {
                         snackbarHostState.showSnackbar("Gagal membuka persetujuan Google Drive.")
                     }
+                }
+                is BoothEvent.LaunchPrint -> {
+                    viewModel.executePrintWithActivity(context.findActivity(), event)
                 }
             }
         }
@@ -250,7 +256,7 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
                                 onOpenSlideshow = { navController.navigate(BoothRoutes.SLIDESHOW) },
                                 onOpenThemes = { navigateTopLevel(BoothRoutes.THEMES) },
                                 onOpenSettings = { navigateTopLevel(BoothRoutes.SETTINGS) },
-                                onRequestDriveLogin = viewModel::requestDriveSignIn
+                                onRequestDriveLogin = { viewModel.requestDriveSignIn(activity) }
                             )
                         }
 
@@ -303,7 +309,7 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
                                 uiState = uiState,
                                 onPrint = viewModel::printSinglePhoto,
                                 onRetryUpload = viewModel::retrySinglePhotoUpload,
-                                onRequestDriveLogin = viewModel::requestDriveSignIn,
+                                onRequestDriveLogin = { viewModel.requestDriveSignIn(activity) },
                                 onDoneNextPhoto = {
                                     navController.navigate(BoothRoutes.BOOTH) {
                                         popUpTo(BoothRoutes.BOOTH) { inclusive = true }
@@ -349,7 +355,7 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
                                 uiState = uiState,
                                 onUpdateSettings = viewModel::updateSettings,
                                 onSelectWatchFolder = viewModel::setWatchFolder,
-                                onRequestDriveSignIn = viewModel::requestDriveSignIn,
+                                onRequestDriveSignIn = { viewModel.requestDriveSignIn(activity) },
                                 onDisconnectDrive = viewModel::disconnectDrive,
                                 onReconnectCamera = viewModel::reconnectCameraSource,
                                 onCleanLocalOriginals = viewModel::cleanUploadedLocalOriginals,
@@ -377,4 +383,10 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
             }
         )
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

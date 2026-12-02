@@ -235,7 +235,8 @@ class BoothRepository(
     }
 
     suspend fun fetchDriveAccountInfo(): Result<DriveAccountInfo> {
-        val token = driveAuthManager.getOrRefreshAccessToken()
+        val savedEmail = settingsRepository.settingsFlow.first().driveAccountEmail.takeIf { it.isNotBlank() }
+        val token = driveAuthManager.getOrRefreshAccessToken(savedEmail)
             ?: return Result.failure(IllegalStateException("Belum login Google Drive"))
         return runCatching {
             val info = driveApiClient.fetchAccountInfo(token)
@@ -262,7 +263,8 @@ class BoothRepository(
     }
 
     suspend fun purgeExpiredDrivePhotosNow(): Int {
-        val token = driveAuthManager.getOrRefreshAccessToken() ?: return 0
+        val savedEmail = settingsRepository.settingsFlow.first().driveAccountEmail.takeIf { it.isNotBlank() }
+        val token = driveAuthManager.getOrRefreshAccessToken(savedEmail) ?: return 0
         val expired = photoDao.getExpiredUploadedPhotos(System.currentTimeMillis())
         var count = 0
         for (photo in expired) {

@@ -34,7 +34,8 @@ class DriveUploadWorker(
         val authManager = GoogleDriveAuthManager(applicationContext, tokenStorage)
         val driveApi = GoogleDriveApiClient()
 
-        var accessToken = authManager.getOrRefreshAccessToken()
+        val savedEmail = settings.driveAccountEmail.takeIf { it.isNotBlank() }
+        var accessToken = authManager.getOrRefreshAccessToken(savedEmail)
             ?: return Result.failure()
 
         // 1. Clean up expired Drive photos automatically per retention policy (F-62)
@@ -140,7 +141,7 @@ class DriveUploadWorker(
                     break
                 } catch (e: DriveApiException.TokenExpired) {
                     if (!retriedAuth) {
-                        val refreshed = authManager.refreshTokenSilently()
+                        val refreshed = authManager.refreshTokenSilently(savedEmail)
                         if (refreshed != null) {
                             accessToken = refreshed
                             retriedAuth = true

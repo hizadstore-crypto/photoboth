@@ -1,5 +1,6 @@
 package com.example.engine
 
+import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -28,13 +29,14 @@ import kotlin.math.min
  * Android Print Framework integration tuned for Epson L5290 on ISO A4 sheets.
  * Supports 1, 2, or 4 photos per A4 sheet with optional dashed cut lines (garis potong).
  */
-class A4PrintManager(private val context: Context) {
+class A4PrintManager(private val appContext: Context) {
 
     fun isPrintServiceAvailable(): Boolean {
-        return context.getSystemService(Context.PRINT_SERVICE) as? PrintManager != null
+        return appContext.getSystemService(Context.PRINT_SERVICE) as? PrintManager != null
     }
 
     fun printPhotosA4(
+        activity: Activity,
         photoFiles: List<File>,
         layout: PrintLayout,
         showCutLines: Boolean,
@@ -44,12 +46,12 @@ class A4PrintManager(private val context: Context) {
         if (validFiles.isEmpty()) {
             return Result.failure(IllegalArgumentException("Berkas foto tidak ditemukan untuk dicetak."))
         }
-        val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager
+        val printManager = activity.getSystemService(Context.PRINT_SERVICE) as? PrintManager
             ?: return Result.failure(IllegalStateException("Layanan cetak Android tidak tersedia di perangkat ini."))
 
         return runCatching {
             val adapter = A4PhotoPrintAdapter(
-                context = context,
+                context = activity,
                 photoFiles = validFiles,
                 layout = layout,
                 showCutLines = showCutLines,
