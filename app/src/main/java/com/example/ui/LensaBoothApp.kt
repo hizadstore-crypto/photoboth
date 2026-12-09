@@ -320,6 +320,12 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
                                 },
                                 onRegenerateRemoteToken = viewModel::regenerateRemoteShutterToken,
                                 onReconnectCamera = viewModel::reconnectCameraSource,
+                                onTriggerUsbShutter = viewModel::triggerUsbCameraShutter,
+                                onSwitchToTabletCamera = {
+                                    viewModel.updateSettings {
+                                        it.copy(cameraSource = com.example.data.model.CameraSource.TABLET_CAMERA)
+                                    }
+                                },
                                 onOpenGallery = { navigateTopLevel(BoothRoutes.GALLERY) },
                                 onExitToHome = {
                                     navController.navigate(BoothRoutes.HOME) {

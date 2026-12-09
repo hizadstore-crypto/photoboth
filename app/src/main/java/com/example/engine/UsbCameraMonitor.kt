@@ -22,18 +22,32 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 
+enum class UsbConnectionMode(val label: String) {
+    DISCONNECTED("Terputus"),
+    PERMISSION_REQUIRED("Menunggu Izin USB"),
+    MASS_STORAGE_UNSUPPORTED("Mode Mass Storage (Salah Mode)"),
+    SONY_PC_REMOTE("Sony PC Remote (PTP Aktif)"),
+    MTP_GALLERY("Mode MTP (Tarik Foto)")
+}
+
 data class UsbCameraState(
     val isConnected: Boolean = false,
     val hasPermission: Boolean = false,
+    val isPcRemoteReady: Boolean = false,
+    val connectionMode: UsbConnectionMode = UsbConnectionMode.DISCONNECTED,
     val deviceName: String = "",
     val vendorName: String = "",
-    val statusMessage: String = "Belum ada kamera USB/OTG terdeteksi",
+    val detectedUsbCount: Int = 0,
+    val statusMessage: String = "Hubungkan Sony A6400 via kabel USB-C OTG (set USB Connection = PC Remote)",
     val pulledCount: Int = 0
 )
 
 /**
- * Automatically detects connected Sony A6400 / DSLR / mirrorless cameras over USB-C OTG
- * (PTP/MTP Still Imaging class) and imports newly shot photos automatically when permitted.
+ * Monitors Sony A6400 / DSLR / mirrorless cameras over USB-C OTG:
+ * 1. Tries Sony PC Remote (PTP 0x9201/0x9202 + 0xD215/0xFFFFC001) first so the user can shoot
+ *    live with the camera shutter or tablet button and pull photos immediately.
+ * 2. Falls back to standard Android MtpDevice when the camera is set to MTP mode.
+ * 3. Reports clear diagnostics if no OTG device is seen or if the camera is in Mass Storage mode.
  */
 class UsbCameraMonitor(
     private val context: Context,
@@ -46,6 +60,10 @@ class UsbCameraMonitor(
 
     private var registered = false
     private var pollJob: Job? = null
+    private var watchJob: Job? = null
+    private var activeSonyClient: SonyPtpUsbClient? = null
+    private var activeDeviceId: Int? = null
+    private var lastAutoPromptedDeviceId: Int? = null
     private var onNewPhotoCallback: (suspend (File) -> Unit)? = null
     private val seenHandles = HashSet<Int>()
 
@@ -55,10 +73,26 @@ class UsbCameraMonitor(
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
             when (intent?.action) {
-                UsbManager.ACTION_USB_DEVICE_ATTACHED,
-                UsbManager.ACTION_USB_DEVICE_DETACHED,
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                    lastAutoPromptedDeviceId = null
+                    scanConnectedCameras(autoPromptPermission = true)
+                }
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> {
+                    lastAutoPromptedDeviceId = null
+                    activeDeviceId = null
+                    scanConnectedCameras(autoPromptPermission = false)
+                }
                 ACTION_USB_PERMISSION -> {
-                    scanConnectedCameras()
+                    val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+                    if (granted) {
+                        scanConnectedCameras(autoPromptPermission = false)
+                    } else {
+                        _state.value = _state.value.copy(
+                            hasPermission = false,
+                            connectionMode = UsbConnectionMode.PERMISSION_REQUIRED,
+                            statusMessage = "Izin USB OTG ditolak. Ketuk Sambung Ulang lalu pilih Izinkan."
+                        )
+                    }
                 }
             }
         }
@@ -73,77 +107,178 @@ class UsbCameraMonitor(
                 addAction(ACTION_USB_PERMISSION)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.registerReceiver(usbReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                context.registerReceiver(usbReceiver, filter, Context.RECEIVER_EXPORTED)
             } else {
                 @Suppress("UnspecifiedRegisterReceiverFlag")
                 context.registerReceiver(usbReceiver, filter)
             }
             registered = true
         }
-        scanConnectedCameras()
+        scanConnectedCameras(autoPromptPermission = true)
+
+        // Fallback periodic watcher in case tablet/OTG adapter suppresses USB_DEVICE_ATTACHED broadcasts
+        if (watchJob?.isActive != true) {
+            watchJob = scope.launch(Dispatchers.IO) {
+                while (isActive) {
+                    delay(2000L)
+                    val manager = usbManager ?: continue
+                    val count = manager.deviceList.size
+                    val cam = findCameraDevice(manager)
+                    if (cam == null && activeDeviceId != null) {
+                        activeDeviceId = null
+                        lastAutoPromptedDeviceId = null
+                        scanConnectedCameras(autoPromptPermission = false)
+                    } else if (cam != null && cam.deviceId != activeDeviceId && pollJob?.isActive != true) {
+                        scanConnectedCameras(autoPromptPermission = true)
+                    } else if (count != _state.value.detectedUsbCount && pollJob?.isActive != true) {
+                        scanConnectedCameras(autoPromptPermission = false)
+                    }
+                }
+            }
+        }
     }
 
     fun stopMonitoring() {
+        watchJob?.cancel()
+        watchJob = null
         pollJob?.cancel()
         pollJob = null
+        activeSonyClient?.close()
+        activeSonyClient = null
+        activeDeviceId = null
         if (registered) {
             runCatching { context.unregisterReceiver(usbReceiver) }
             registered = false
         }
     }
 
-    fun scanConnectedCameras() {
+    fun scanConnectedCameras(autoPromptPermission: Boolean = false) {
         val manager = usbManager ?: run {
-            _state.value = UsbCameraState(statusMessage = "USB Host OTG tidak didukung perangkat ini")
+            _state.value = UsbCameraState(
+                statusMessage = "USB Host OTG tidak didukung perangkat tablet ini"
+            )
             return
         }
 
-        val cameraDevice = manager.deviceList.values.firstOrNull { isLikelyCamera(it) }
+        val allDevices = manager.deviceList.values.toList()
+        val usbCount = allDevices.size
+        val cameraDevice = findCameraDevice(manager)
+
         if (cameraDevice == null) {
             pollJob?.cancel()
             pollJob = null
+            activeSonyClient?.close()
+            activeSonyClient = null
+            activeDeviceId = null
+
+            val otherDeviceHint = if (usbCount > 0) {
+                val names = allDevices.joinToString(", ") {
+                    it.productName ?: "VID:0x${it.vendorId.toString(16)}"
+                }
+                "Terdeteksi $usbCount perangkat USB ($names), tapi bukan mode kamera PTP/MTP."
+            } else {
+                "Port USB kosong (0 perangkat). Cek kabel USB-C OTG data, aktifkan OTG di Setelan tablet, dan nyalakan Sony A6400."
+            }
             _state.value = UsbCameraState(
                 isConnected = false,
-                statusMessage = "Hubungkan kamera Sony A6400 via kabel USB-C OTG (mode MTP/PC Remote)"
+                hasPermission = false,
+                isPcRemoteReady = false,
+                connectionMode = UsbConnectionMode.DISCONNECTED,
+                detectedUsbCount = usbCount,
+                statusMessage = otherDeviceHint
             )
             return
         }
 
         val vendor = vendorLabel(cameraDevice.vendorId)
-        val model = cameraDevice.productName ?: cameraDevice.deviceName
+        val model = cameraDevice.productName?.takeIf { it.isNotBlank() } ?: cameraDevice.deviceName
+        val isMassStorageOnly = isMassStorageWithoutImaging(cameraDevice)
+
+        if (isMassStorageOnly) {
+            pollJob?.cancel()
+            pollJob = null
+            activeSonyClient?.close()
+            activeSonyClient = null
+            _state.value = UsbCameraState(
+                isConnected = true,
+                hasPermission = manager.hasPermission(cameraDevice),
+                isPcRemoteReady = false,
+                connectionMode = UsbConnectionMode.MASS_STORAGE_UNSUPPORTED,
+                deviceName = model,
+                vendorName = vendor,
+                detectedUsbCount = usbCount,
+                statusMessage = "$vendor $model terbaca sebagai Mass Storage! Ubah di kamera: MENU → Setup → USB Connection → PC Remote."
+            )
+            return
+        }
+
         val permitted = manager.hasPermission(cameraDevice)
+        if (!permitted) {
+            pollJob?.cancel()
+            pollJob = null
+            activeSonyClient?.close()
+            activeSonyClient = null
+            _state.value = _state.value.copy(
+                isConnected = true,
+                hasPermission = false,
+                isPcRemoteReady = false,
+                connectionMode = UsbConnectionMode.PERMISSION_REQUIRED,
+                deviceName = model,
+                vendorName = vendor,
+                detectedUsbCount = usbCount,
+                statusMessage = "$vendor $model terdeteksi — ketuk 'Sambung Ulang / Izin USB' lalu pilih Izinkan."
+            )
+            if (autoPromptPermission && lastAutoPromptedDeviceId != cameraDevice.deviceId) {
+                lastAutoPromptedDeviceId = cameraDevice.deviceId
+                issuePermissionDialog(manager, cameraDevice)
+            }
+            return
+        }
+
+        activeDeviceId = cameraDevice.deviceId
+        if (pollJob?.isActive == true) {
+            return
+        }
 
         _state.value = _state.value.copy(
             isConnected = true,
-            hasPermission = permitted,
+            hasPermission = true,
             deviceName = model,
             vendorName = vendor,
-            statusMessage = if (permitted) {
-                "$vendor $model terhubung — memantau foto baru"
-            } else {
-                "$vendor $model terdeteksi — ketuk Sambung Ulang untuk izin USB"
-            }
+            detectedUsbCount = usbCount,
+            statusMessage = "Menghubungkan $vendor $model..."
         )
-
-        if (permitted) {
-            startMtpPolling(manager, cameraDevice)
-        }
+        startCameraPolling(manager, cameraDevice, vendor, model)
     }
 
     fun requestUsbPermission() {
         val manager = usbManager ?: return
-        val cameraDevice = manager.deviceList.values.firstOrNull { isLikelyCamera(it) } ?: run {
-            scanConnectedCameras()
+        val cameraDevice = findCameraDevice(manager) ?: run {
+            scanConnectedCameras(autoPromptPermission = false)
             return
         }
         if (manager.hasPermission(cameraDevice)) {
-            scanConnectedCameras()
+            // Force fresh reconnect in case user switched camera USB mode between MTP <-> PC Remote
+            pollJob?.cancel()
+            pollJob = null
+            activeSonyClient?.close()
+            activeSonyClient = null
+            scanConnectedCameras(autoPromptPermission = false)
             return
         }
+        issuePermissionDialog(manager, cameraDevice)
+    }
+
+    suspend fun triggerRemoteShutter(): Boolean {
+        val client = activeSonyClient ?: return false
+        return client.triggerShutter()
+    }
+
+    private fun issuePermissionDialog(manager: UsbManager, device: UsbDevice) {
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            PendingIntent.FLAG_MUTABLE
+            PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         } else {
-            0
+            PendingIntent.FLAG_UPDATE_CURRENT
         }
         val pi = PendingIntent.getBroadcast(
             context,
@@ -151,25 +286,101 @@ class UsbCameraMonitor(
             Intent(ACTION_USB_PERMISSION).setPackage(context.packageName),
             flags
         )
-        manager.requestPermission(cameraDevice, pi)
+        manager.requestPermission(device, pi)
     }
 
-    private fun startMtpPolling(manager: UsbManager, device: UsbDevice) {
+    private fun startCameraPolling(
+        manager: UsbManager,
+        device: UsbDevice,
+        vendor: String,
+        model: String
+    ) {
         pollJob?.cancel()
         seenHandles.clear()
         pollJob = scope.launch(Dispatchers.IO) {
-            val connection = manager.openDevice(device) ?: return@launch
-            val mtp = MtpDevice(device)
-            if (!mtp.open(connection)) {
-                connection.close()
+            // 1. Try Sony PC Remote PTP first (required for live shooting on Sony A6400)
+            if (device.vendorId == VENDOR_SONY && hasStillImageInterface(device)) {
+                val sonyClient = SonyPtpUsbClient(manager, device)
+                if (sonyClient.openAndHandshake()) {
+                    activeSonyClient = sonyClient
+                    _state.value = _state.value.copy(
+                        isConnected = true,
+                        hasPermission = true,
+                        isPcRemoteReady = true,
+                        connectionMode = UsbConnectionMode.SONY_PC_REMOTE,
+                        deviceName = model,
+                        vendorName = vendor,
+                        statusMessage = "$vendor $model terhubung (PC Remote) — potret dari kamera atau tablet!"
+                    )
+                    try {
+                        while (isActive && sonyClient.isConnected) {
+                            val newPhoto = sonyClient.pollAndDownloadCapturedJpeg(incomingDir)
+                            if (newPhoto != null && newPhoto.exists() && newPhoto.length() > 1024L) {
+                                _state.value = _state.value.copy(
+                                    pulledCount = _state.value.pulledCount + 1,
+                                    statusMessage = "Foto baru masuk dari $model: ${newPhoto.name}"
+                                )
+                                onNewPhotoCallback?.invoke(newPhoto)
+                            }
+                            delay(250L)
+                        }
+                    } catch (e: Exception) {
+                        _state.value = _state.value.copy(
+                            isConnected = false,
+                            isPcRemoteReady = false,
+                            connectionMode = UsbConnectionMode.DISCONNECTED,
+                            statusMessage = "Koneksi PC Remote $model terputus: ${e.message}"
+                        )
+                    } finally {
+                        sonyClient.close()
+                        if (activeSonyClient === sonyClient) {
+                            activeSonyClient = null
+                        }
+                    }
+                    return@launch
+                } else {
+                    sonyClient.close()
+                }
+            }
+
+            // 2. Fallback to standard Android MtpDevice (MTP mode or non-Sony PTP/MTP)
+            val connection = manager.openDevice(device)
+            if (connection == null) {
                 _state.value = _state.value.copy(
-                    statusMessage = "Kamera terhubung, tetapi mode MTP tidak terbuka. Pastikan USB mode kamera = MTP."
+                    isConnected = false,
+                    isPcRemoteReady = false,
+                    connectionMode = UsbConnectionMode.DISCONNECTED,
+                    statusMessage = "Gagal membuka port USB $vendor $model. Cabut & colok ulang kabel OTG."
                 )
                 return@launch
             }
 
+            val mtp = MtpDevice(device)
+            if (!mtp.open(connection)) {
+                connection.close()
+                _state.value = _state.value.copy(
+                    isPcRemoteReady = false,
+                    connectionMode = UsbConnectionMode.DISCONNECTED,
+                    statusMessage = "Gagal membuka sesi MTP/PTP pada $vendor $model. Di Sony A6400 atur: MENU → Setup → USB Connection → PC Remote."
+                )
+                return@launch
+            }
+
+            _state.value = _state.value.copy(
+                isConnected = true,
+                hasPermission = true,
+                isPcRemoteReady = false,
+                connectionMode = UsbConnectionMode.MTP_GALLERY,
+                deviceName = model,
+                vendorName = vendor,
+                statusMessage = if (device.vendorId == VENDOR_SONY) {
+                    "$vendor $model terhubung dalam mode MTP (hanya baca SD). Untuk memotret langsung, ubah USB Connection di Sony ke PC Remote."
+                } else {
+                    "$vendor $model terhubung (MTP) — memantau foto baru"
+                }
+            )
+
             try {
-                // Snapshot existing JPEG object handles first
                 val storageIds = mtp.storageIds ?: intArrayOf()
                 for (sid in storageIds) {
                     val handles = mtp.getObjectHandles(sid, MtpConstants.FORMAT_EXIF_JPEG, 0) ?: continue
@@ -200,6 +411,8 @@ class UsbCameraMonitor(
             } catch (e: Exception) {
                 _state.value = _state.value.copy(
                     isConnected = false,
+                    isPcRemoteReady = false,
+                    connectionMode = UsbConnectionMode.DISCONNECTED,
                     statusMessage = "Koneksi USB kamera terputus: ${e.message}"
                 )
             } finally {
@@ -208,13 +421,37 @@ class UsbCameraMonitor(
         }
     }
 
+    private fun findCameraDevice(manager: UsbManager): UsbDevice? {
+        val list = manager.deviceList.values
+        return list.firstOrNull { isLikelyCamera(it) }
+    }
+
+    private fun hasStillImageInterface(device: UsbDevice): Boolean {
+        for (i in 0 until device.interfaceCount) {
+            if (device.getInterface(i).interfaceClass == UsbConstants.USB_CLASS_STILL_IMAGE) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun isMassStorageWithoutImaging(device: UsbDevice): Boolean {
+        var hasMassStorage = false
+        var hasStillImage = false
+        for (i in 0 until device.interfaceCount) {
+            when (device.getInterface(i).interfaceClass) {
+                UsbConstants.USB_CLASS_MASS_STORAGE -> hasMassStorage = true
+                UsbConstants.USB_CLASS_STILL_IMAGE -> hasStillImage = true
+            }
+        }
+        return hasMassStorage && !hasStillImage
+    }
+
     private fun isLikelyCamera(device: UsbDevice): Boolean {
         if (device.vendorId in KNOWN_CAMERA_VENDORS) return true
         for (i in 0 until device.interfaceCount) {
             val iface = device.getInterface(i)
-            if (iface.interfaceClass == UsbConstants.USB_CLASS_STILL_IMAGE ||
-                iface.interfaceClass == UsbConstants.USB_CLASS_MASS_STORAGE
-            ) {
+            if (iface.interfaceClass == UsbConstants.USB_CLASS_STILL_IMAGE) {
                 return true
             }
         }
@@ -231,6 +468,7 @@ class UsbCameraMonitor(
     }
 
     companion object {
+        private const val VENDOR_SONY = 0x054C
         private const val ACTION_USB_PERMISSION = "com.example.lensabooth.USB_PERMISSION"
         private val KNOWN_CAMERA_VENDORS = setOf(0x054C, 0x04A9, 0x04B0, 0x04CB, 0x04DA)
     }

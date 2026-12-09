@@ -32,13 +32,17 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddPhotoAlternate
@@ -66,6 +70,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -132,6 +137,8 @@ fun BoothCaptureScreen(
     onToggleBluetoothShutter: (Boolean) -> Unit,
     onRegenerateRemoteToken: () -> Unit,
     onReconnectCamera: () -> Unit,
+    onTriggerUsbShutter: () -> Unit,
+    onSwitchToTabletCamera: () -> Unit,
     onOpenGallery: () -> Unit,
     onExitToHome: () -> Unit
 ) {
@@ -195,8 +202,31 @@ fun BoothCaptureScreen(
 
     fun triggerTabletCapture() {
         if (uiState.isProcessingPhoto || countdownRemaining > 0 || isCapturingSequence) return
+        if (uiState.settings.cameraSource == CameraSource.USB_OTG && uiState.usbState.isPcRemoteReady) {
+            val configuredCountdown = uiState.settings.countdownSeconds
+            val useCountdown = uiState.settings.operationMode == OperationMode.SELF_SERVICE &&
+                configuredCountdown > 0
+            activeCaptureJob = scope.launch {
+                isCapturingSequence = true
+                try {
+                    if (useCountdown) {
+                        for (sec in configuredCountdown downTo 1) {
+                            countdownRemaining = sec
+                            delay(1000L)
+                        }
+                        countdownRemaining = 0
+                    }
+                    onTriggerUsbShutter()
+                } finally {
+                    isCapturingSequence = false
+                    countdownRemaining = 0
+                    activeCaptureJob = null
+                }
+            }
+            return
+        }
         if (uiState.settings.cameraSource != CameraSource.TABLET_CAMERA) {
-            cameraError = "Rana jarak jauh memicu Kamera HP/Tablet. Untuk Sony A6400, gunakan rana kamera Sony atau ubah sumber kamera di Admin."
+            cameraError = "Kamera USB belum siap untuk rana jarak jauh. Pastikan Sony A6400 di mode PC Remote."
             return
         }
         if (!hasCameraPermission) {
@@ -301,6 +331,7 @@ fun BoothCaptureScreen(
                     },
                     onRequestCameraPermission = { permissionLauncher.launch(Manifest.permission.CAMERA) },
                     onReconnectCamera = onReconnectCamera,
+                    onSwitchToTabletCamera = onSwitchToTabletCamera,
                     onImportPhotoClick = {
                         photoPickerLauncher.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -777,8 +808,10 @@ private fun CameraStageArea(
     onRetryCamera: () -> Unit,
     onRequestCameraPermission: () -> Unit,
     onReconnectCamera: () -> Unit,
+    onSwitchToTabletCamera: () -> Unit,
     onImportPhotoClick: () -> Unit
 ) {
+    val quickTabletSwitch = if (!uiState.settings.kioskModeEnabled) onSwitchToTabletCamera else null
     when (uiState.settings.cameraSource) {
         CameraSource.TABLET_CAMERA -> {
             if (hasCameraPermission) {
@@ -855,7 +888,8 @@ private fun CameraStageArea(
                 onPrimaryClick = onImportPhotoClick,
                 secondaryLabel = "Segarkan Pemantau",
                 onSecondaryClick = onReconnectCamera,
-                latestPhotoPath = uiState.sessionPhotos.firstOrNull()?.processedPath
+                latestPhotoPath = uiState.sessionPhotos.firstOrNull()?.processedPath,
+                onSwitchToTabletCamera = quickTabletSwitch
             )
         }
 
@@ -878,7 +912,8 @@ private fun CameraStageArea(
                 onPrimaryClick = onReconnectCamera,
                 secondaryLabel = "Impor Foto (Cadangan)",
                 onSecondaryClick = onImportPhotoClick,
-                latestPhotoPath = uiState.sessionPhotos.firstOrNull()?.processedPath
+                latestPhotoPath = uiState.sessionPhotos.firstOrNull()?.processedPath,
+                onSwitchToTabletCamera = quickTabletSwitch
             )
         }
 
@@ -891,16 +926,21 @@ private fun CameraStageArea(
                     "Menunggu Kamera USB / OTG"
                 },
                 subtitle = uiState.usbState.statusMessage,
-                details = listOf(
-                    "Status Koneksi: ${if (uiState.usbState.isConnected) "Terhubung" else "Terputus"}",
-                    "Izin USB OTG: ${if (uiState.usbState.hasPermission) "Diizinkan" else "Belum Diizinkan"}",
-                    "Foto ditarik dari kamera: ${uiState.usbState.pulledCount}"
-                ),
+                details = buildList {
+                    add("Mode USB: ${uiState.usbState.connectionMode.label}")
+                    add("Perangkat USB terbaca: ${uiState.usbState.detectedUsbCount}")
+                    add("Izin USB OTG: ${if (uiState.usbState.hasPermission) "Diizinkan" else "Belum Diizinkan"}")
+                    add("Foto ditarik dari kamera: ${uiState.usbState.pulledCount}")
+                    if (!uiState.usbState.isPcRemoteReady) {
+                        add("Setelan Sony A6400: MENU → Setup → USB Connection → PC Remote")
+                    }
+                },
                 primaryLabel = "Sambung Ulang / Izin USB",
                 onPrimaryClick = onReconnectCamera,
                 secondaryLabel = "Impor Foto (Cadangan)",
                 onSecondaryClick = onImportPhotoClick,
-                latestPhotoPath = uiState.sessionPhotos.firstOrNull()?.processedPath
+                latestPhotoPath = uiState.sessionPhotos.firstOrNull()?.processedPath,
+                onSwitchToTabletCamera = quickTabletSwitch
             )
         }
     }
@@ -916,13 +956,13 @@ private fun ExternalCameraStatusCanvas(
     onPrimaryClick: () -> Unit,
     secondaryLabel: String,
     onSecondaryClick: () -> Unit,
-    latestPhotoPath: String?
+    latestPhotoPath: String?,
+    onSwitchToTabletCamera: (() -> Unit)? = null
 ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0E121A)),
-        contentAlignment = Alignment.Center
+            .background(Color(0xFF0E121A))
     ) {
         if (!latestPhotoPath.isNullOrBlank() && File(latestPhotoPath).exists()) {
             AsyncImage(
@@ -934,89 +974,128 @@ private fun ExternalCameraStatusCanvas(
             )
         }
 
-        Card(
+        Box(
             modifier = Modifier
-                .padding(horizontal = 24.dp, vertical = 72.dp)
-                .fillMaxWidth(),
-            shape = MaterialTheme.shapes.large,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f)),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 24.dp, end = 24.dp, top = 76.dp, bottom = 20.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            Card(
+                modifier = Modifier
+                    .widthIn(max = 520.dp)
+                    .fillMaxWidth(),
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(CircleShape)
-                        .background(EditorialGold.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center
+                Column(
+                    modifier = Modifier.padding(22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = EditorialGold,
-                        modifier = Modifier.size(34.dp)
-                    )
-                }
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.headlineMedium,
-                    textAlign = TextAlign.Center
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(EditorialGold.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center
                     ) {
-                        details.forEach { line ->
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = EditorialGold,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            details.forEach { line ->
+                                Text(
+                                    text = line,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = StudioTeal
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = onPrimaryClick,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("external_camera_primary_btn"),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = EditorialGold,
+                                contentColor = EditorialGoldDeep
+                            )
+                        ) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = line,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = StudioTeal
+                                text = primaryLabel,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onSecondaryClick,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("external_camera_secondary_btn")
+                        ) {
+                            Text(
+                                text = secondaryLabel,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Button(
-                        onClick = onPrimaryClick,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(52.dp)
-                            .testTag("external_camera_primary_btn"),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = EditorialGold,
-                            contentColor = EditorialGoldDeep
-                        )
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(primaryLabel)
-                    }
-                    OutlinedButton(
-                        onClick = onSecondaryClick,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(52.dp)
-                            .testTag("external_camera_secondary_btn")
-                    ) {
-                        Text(secondaryLabel)
+                    if (onSwitchToTabletCamera != null) {
+                        TextButton(
+                            onClick = onSwitchToTabletCamera,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("external_camera_switch_tablet_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CameraAlt,
+                                contentDescription = null,
+                                tint = EditorialGold,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Pakai Kamera Tablet Sekarang",
+                                color = EditorialGold
+                            )
+                        }
                     }
                 }
             }
@@ -1228,6 +1307,8 @@ private fun BoothControlsPanel(
 ) {
     val isSelfService = uiState.settings.operationMode == OperationMode.SELF_SERVICE
     val isTabletCam = uiState.settings.cameraSource == CameraSource.TABLET_CAMERA
+    val isUsbPcRemote = uiState.settings.cameraSource == CameraSource.USB_OTG && uiState.usbState.isPcRemoteReady
+    val showShutter = isTabletCam || isUsbPcRemote
     val requiredPoses = uiState.activeTheme?.requiredPoseCount ?: 1
 
     Surface(
@@ -1235,58 +1316,63 @@ private fun BoothControlsPanel(
         color = MaterialTheme.colorScheme.background
     ) {
         if (isVertical) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 20.dp, vertical = 22.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                if (!isSelfService) {
-                    Column(
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val minPanelHeight = maxHeight
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = minPanelHeight)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    if (!isSelfService) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            PhotoFilter.entries.forEach { filter ->
+                                MinimalFilterPill(
+                                    label = filter.label,
+                                    selected = uiState.selectedFilter == filter,
+                                    onClick = { onSelectFilter(filter) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+
+                    if (showShutter) {
+                        ShutterCircleButton(
+                            poseCount = requiredPoses,
+                            enabled = !uiState.isProcessingPhoto,
+                            onClick = onShutterClick
+                        )
+                    }
+
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        PhotoFilter.entries.forEach { filter ->
-                            MinimalFilterPill(
-                                label = filter.label,
-                                selected = uiState.selectedFilter == filter,
-                                onClick = { onSelectFilter(filter) },
-                                modifier = Modifier.fillMaxWidth()
+                        CameraActionIconButton(
+                            icon = Icons.Default.AddPhotoAlternate,
+                            label = "Impor",
+                            onClick = onImportClick,
+                            testTag = "booth_import_photo_button"
+                        )
+                        if (isTabletCam) {
+                            CameraActionIconButton(
+                                icon = Icons.Default.Cameraswitch,
+                                label = "Putar",
+                                onClick = onToggleFrontCamera,
+                                testTag = "booth_flip_camera_button"
                             )
                         }
-                    }
-                } else {
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
-
-                if (isTabletCam) {
-                    ShutterCircleButton(
-                        poseCount = requiredPoses,
-                        enabled = !uiState.isProcessingPhoto,
-                        onClick = onShutterClick
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    CameraActionIconButton(
-                        icon = Icons.Default.AddPhotoAlternate,
-                        label = "Impor",
-                        onClick = onImportClick,
-                        testTag = "booth_import_photo_button"
-                    )
-                    if (isTabletCam) {
-                        CameraActionIconButton(
-                            icon = Icons.Default.Cameraswitch,
-                            label = "Putar",
-                            onClick = onToggleFrontCamera,
-                            testTag = "booth_flip_camera_button"
-                        )
                     }
                 }
             }
@@ -1327,13 +1413,14 @@ private fun BoothControlsPanel(
                         testTag = "booth_import_photo_button"
                     )
 
-                    if (isTabletCam) {
+                    if (showShutter) {
                         ShutterCircleButton(
                             poseCount = requiredPoses,
                             enabled = !uiState.isProcessingPhoto,
                             onClick = onShutterClick
                         )
-
+                    }
+                    if (isTabletCam) {
                         CameraActionIconButton(
                             icon = Icons.Default.Cameraswitch,
                             label = "Putar",

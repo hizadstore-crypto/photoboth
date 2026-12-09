@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- USB Still Image / PTP / MTP class (Sony A6400, Canon, Nikon, Fujifilm, etc.) -->
+    <usb-device class="6" />
+    <!-- Sony Corporation (ILCE-6400 / Alpha series) -->
+    <usb-device vendor-id="1356" />
+    <!-- Canon Inc. -->
+    <usb-device vendor-id="1193" />
+    <!-- Nikon Corp. -->
+    <usb-device vendor-id="1200" />
+    <!-- Fujifilm Corp. -->
+    <usb-device vendor-id="1227" />
+    <!-- Panasonic Corp. -->
+    <usb-device vendor-id="1242" />
+</resources>

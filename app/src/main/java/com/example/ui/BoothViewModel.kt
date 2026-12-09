@@ -650,6 +650,25 @@ class BoothViewModel(
         }
     }
 
+    fun onUsbIntentReceived() {
+        if (uiState.value.settings.cameraSource == CameraSource.USB_OTG) {
+            usbCameraMonitor.scanConnectedCameras(autoPromptPermission = true)
+        }
+    }
+
+    fun triggerUsbCameraShutter() {
+        viewModelScope.launch {
+            val ok = usbCameraMonitor.triggerRemoteShutter()
+            if (!ok) {
+                _events.emit(
+                    BoothEvent.ShowMessage(
+                        "Gagal memicu rana Sony via USB. Pastikan mode Sony = PC Remote (atau tekan tombol shutter di kamera)."
+                    )
+                )
+            }
+        }
+    }
+
     fun reconnectCameraSource() {
         val settings = uiState.value.settings
         when (settings.cameraSource) {

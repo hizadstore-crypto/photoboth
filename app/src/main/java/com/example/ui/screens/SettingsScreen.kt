@@ -246,9 +246,19 @@ fun SettingsScreen(
             if (settings.cameraSource == CameraSource.USB_OTG) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
+                    text = "Mode USB: ${uiState.usbState.connectionMode.label}  •  Perangkat USB: ${uiState.usbState.detectedUsbCount}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = EditorialGold
+                )
+                Text(
                     text = uiState.usbState.statusMessage,
                     style = MaterialTheme.typography.bodySmall,
                     color = StudioTeal
+                )
+                Text(
+                    text = "Setelan Sony A6400: MENU → Setup → USB Connection → pilih PC Remote (agar kamera tetap bisa memotret saat terpasang).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedButton(
                     onClick = onReconnectCamera,

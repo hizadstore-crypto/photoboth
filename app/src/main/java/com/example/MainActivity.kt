@@ -1,6 +1,8 @@
 package com.example
 
+import android.content.Intent
 import android.graphics.Color
+import android.hardware.usb.UsbManager
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
@@ -29,6 +31,22 @@ class MainActivity : ComponentActivity() {
                 LensaBoothApp(viewModel = boothViewModel)
             }
         }
+        if (intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+            boothViewModel.onUsbIntentReceived()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+            boothViewModel.onUsbIntentReceived()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        boothViewModel.onUsbIntentReceived()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
