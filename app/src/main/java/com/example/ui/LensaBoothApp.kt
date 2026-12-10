@@ -305,8 +305,10 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
                         }
 
                         composable(BoothRoutes.BOOTH) {
+                            val usbLiveViewFrame by viewModel.usbLiveViewFrame.collectAsStateWithLifecycle()
                             BoothCaptureScreen(
                                 uiState = uiState,
+                                usbLiveViewFrame = usbLiveViewFrame,
                                 remoteTriggerTick = remoteTriggerTick,
                                 onCapturedFile = viewModel::submitCapturedPhotoFile,
                                 onCapturedMultiPose = viewModel::submitMultiPoseFiles,

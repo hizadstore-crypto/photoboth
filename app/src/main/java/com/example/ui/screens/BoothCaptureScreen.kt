@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -18,6 +19,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -80,6 +82,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -88,6 +91,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -126,6 +130,7 @@ import kotlin.math.min
 @Composable
 fun BoothCaptureScreen(
     uiState: BoothUiState,
+    usbLiveViewFrame: Bitmap?,
     remoteTriggerTick: Int,
     onCapturedFile: (File) -> Unit,
     onCapturedMultiPose: (List<File>) -> Unit,
@@ -314,12 +319,15 @@ fun BoothCaptureScreen(
         }
     }
 
+    val currentUsbLiveView by rememberUpdatedState(usbLiveViewFrame)
+
     // Hoist the camera stage with movableContentOf so orientation changes never tear down CameraX
     val sharedStageContent = remember {
         movableContentOf<BoothUiState, Boolean, String?, Int> { state, granted, err, resetKey ->
             Box(modifier = Modifier.fillMaxSize()) {
                 CameraStageArea(
                     uiState = state,
+                    usbLiveViewFrame = currentUsbLiveView,
                     hasCameraPermission = granted,
                     cameraController = cameraController,
                     cameraError = err,
@@ -800,6 +808,7 @@ private fun BoothTopHud(
 @Composable
 private fun CameraStageArea(
     uiState: BoothUiState,
+    usbLiveViewFrame: Bitmap?,
     hasCameraPermission: Boolean,
     cameraController: LifecycleCameraController,
     cameraError: String?,
@@ -918,30 +927,126 @@ private fun CameraStageArea(
         }
 
         CameraSource.USB_OTG -> {
-            ExternalCameraStatusCanvas(
-                icon = Icons.Default.Usb,
-                title = if (uiState.usbState.isConnected) {
-                    "${uiState.usbState.vendorName} ${uiState.usbState.deviceName}"
-                } else {
-                    "Menunggu Kamera USB / OTG"
-                },
-                subtitle = uiState.usbState.statusMessage,
-                details = buildList {
-                    add("Mode USB: ${uiState.usbState.connectionMode.label}")
-                    add("Perangkat USB terbaca: ${uiState.usbState.detectedUsbCount}")
-                    add("Izin USB OTG: ${if (uiState.usbState.hasPermission) "Diizinkan" else "Belum Diizinkan"}")
-                    add("Foto ditarik dari kamera: ${uiState.usbState.pulledCount}")
-                    if (!uiState.usbState.isPcRemoteReady) {
-                        add("Setelan Sony A6400: MENU → Setup → USB Connection → PC Remote")
-                    }
-                },
-                primaryLabel = "Sambung Ulang / Izin USB",
-                onPrimaryClick = onReconnectCamera,
-                secondaryLabel = "Impor Foto (Cadangan)",
-                onSecondaryClick = onImportPhotoClick,
-                latestPhotoPath = uiState.sessionPhotos.firstOrNull()?.processedPath,
-                onSwitchToTabletCamera = quickTabletSwitch
+            if (uiState.usbState.isPcRemoteReady) {
+                SonyPcRemoteLiveViewStage(
+                    deviceTitle = "${uiState.usbState.vendorName} ${uiState.usbState.deviceName}".trim(),
+                    liveViewFrame = usbLiveViewFrame,
+                    pulledCount = uiState.usbState.pulledCount,
+                    aspectRatioPreset = uiState.activeTheme?.aspectRatioEnum ?: AspectRatioPreset.RATIO_3_2,
+                    onReconnectCamera = onReconnectCamera
+                )
+            } else {
+                ExternalCameraStatusCanvas(
+                    icon = Icons.Default.Usb,
+                    title = if (uiState.usbState.isConnected) {
+                        "${uiState.usbState.vendorName} ${uiState.usbState.deviceName}"
+                    } else {
+                        "Menunggu Kamera USB / OTG"
+                    },
+                    subtitle = uiState.usbState.statusMessage,
+                    details = buildList {
+                        add("Mode USB: ${uiState.usbState.connectionMode.label}")
+                        add("Perangkat USB terbaca: ${uiState.usbState.detectedUsbCount}")
+                        add("Izin USB OTG: ${if (uiState.usbState.hasPermission) "Diizinkan" else "Belum Diizinkan"}")
+                        add("Foto ditarik dari kamera: ${uiState.usbState.pulledCount}")
+                        if (uiState.usbState.handshakeDiagnostic.isNotBlank()) {
+                            add("Diagnostik PTP: ${uiState.usbState.handshakeDiagnostic}")
+                        }
+                        add("Sony A6400: MENU → Setup → USB Connection → PC Remote")
+                    },
+                    primaryLabel = "Sambung Ulang / Izin USB",
+                    onPrimaryClick = onReconnectCamera,
+                    secondaryLabel = "Impor Foto (Cadangan)",
+                    onSecondaryClick = onImportPhotoClick,
+                    latestPhotoPath = uiState.sessionPhotos.firstOrNull()?.processedPath,
+                    onSwitchToTabletCamera = quickTabletSwitch
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SonyPcRemoteLiveViewStage(
+    deviceTitle: String,
+    liveViewFrame: Bitmap?,
+    pulledCount: Int,
+    aspectRatioPreset: AspectRatioPreset,
+    onReconnectCamera: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        if (liveViewFrame != null) {
+            val imageBitmap = remember(liveViewFrame) { liveViewFrame.asImageBitmap() }
+            Image(
+                bitmap = imageBitmap,
+                contentDescription = "Live View $deviceTitle",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
             )
+            ViewfinderCropGuide(
+                aspectRatio = aspectRatioPreset.outputWidth.toFloat() / aspectRatioPreset.outputHeight.toFloat(),
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                CircularProgressIndicator(color = EditorialGold)
+                Text(
+                    text = "Menyiapkan Live View $deviceTitle...",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = "Anda sudah bisa memotret dari tombol shutter kamera atau tombol di kanan.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                OutlinedButton(onClick = onReconnectCamera) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Segarkan Koneksi USB")
+                }
+            }
+        }
+
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            shape = RoundedCornerShape(999.dp),
+            color = Color.Black.copy(alpha = 0.65f),
+            border = BorderStroke(1.dp, StatusEmerald.copy(alpha = 0.65f))
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(StatusEmerald)
+                )
+                Text(
+                    text = "$deviceTitle • PC Remote • $pulledCount foto masuk",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

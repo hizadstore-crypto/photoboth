@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
@@ -14,40 +15,44 @@ import android.os.Build
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 enum class UsbConnectionMode(val label: String) {
     DISCONNECTED("Terputus"),
     PERMISSION_REQUIRED("Menunggu Izin USB"),
     MASS_STORAGE_UNSUPPORTED("Mode Mass Storage (Salah Mode)"),
-    SONY_PC_REMOTE("Sony PC Remote (PTP Aktif)"),
-    MTP_GALLERY("Mode MTP (Tarik Foto)")
+    SONY_PC_REMOTE("Sony PC Remote (Live View & PTP Aktif)"),
+    MTP_GALLERY("Mode MTP (Hanya Tarik Foto SD — Tanpa Live View)")
 }
 
 data class UsbCameraState(
     val isConnected: Boolean = false,
     val hasPermission: Boolean = false,
     val isPcRemoteReady: Boolean = false,
+    val isLiveViewActive: Boolean = false,
     val connectionMode: UsbConnectionMode = UsbConnectionMode.DISCONNECTED,
     val deviceName: String = "",
     val vendorName: String = "",
     val detectedUsbCount: Int = 0,
+    val handshakeDiagnostic: String = "",
     val statusMessage: String = "Hubungkan Sony A6400 via kabel USB-C OTG (set USB Connection = PC Remote)",
     val pulledCount: Int = 0
 )
 
 /**
  * Monitors Sony A6400 / DSLR / mirrorless cameras over USB-C OTG:
- * 1. Tries Sony PC Remote (PTP 0x9201/0x9202 + 0xD215/0xFFFFC001) first so the user can shoot
- *    live with the camera shutter or tablet button and pull photos immediately.
- * 2. Falls back to standard Android MtpDevice when the camera is set to MTP mode.
- * 3. Reports clear diagnostics if no OTG device is seen or if the camera is in Mass Storage mode.
+ * 1. Tries Sony PC Remote (PTP 0x9201/0x9202 + Live View 0xFFFFC002 + 0xD215/0xFFFFC001) first.
+ * 2. Falls back to standard Android MtpDevice when the camera is in MTP mode (no live view).
+ * 3. Reports exact handshake & USB diagnostics so the user knows immediately if Sony is still on MTP/Auto.
  */
 class UsbCameraMonitor(
     private val context: Context,
@@ -58,9 +63,13 @@ class UsbCameraMonitor(
     private val _state = MutableStateFlow(UsbCameraState())
     val state: StateFlow<UsbCameraState> = _state.asStateFlow()
 
+    private val _liveViewFrame = MutableStateFlow<Bitmap?>(null)
+    val liveViewFrame: StateFlow<Bitmap?> = _liveViewFrame.asStateFlow()
+
     private var registered = false
     private var pollJob: Job? = null
     private var watchJob: Job? = null
+    private val connectionMutex = Mutex()
     private var activeSonyClient: SonyPtpUsbClient? = null
     private var activeDeviceId: Int? = null
     private var lastAutoPromptedDeviceId: Int? = null
@@ -80,6 +89,7 @@ class UsbCameraMonitor(
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     lastAutoPromptedDeviceId = null
                     activeDeviceId = null
+                    _liveViewFrame.value = null
                     scanConnectedCameras(autoPromptPermission = false)
                 }
                 ACTION_USB_PERMISSION -> {
@@ -116,7 +126,6 @@ class UsbCameraMonitor(
         }
         scanConnectedCameras(autoPromptPermission = true)
 
-        // Fallback periodic watcher in case tablet/OTG adapter suppresses USB_DEVICE_ATTACHED broadcasts
         if (watchJob?.isActive != true) {
             watchJob = scope.launch(Dispatchers.IO) {
                 while (isActive) {
@@ -127,6 +136,7 @@ class UsbCameraMonitor(
                     if (cam == null && activeDeviceId != null) {
                         activeDeviceId = null
                         lastAutoPromptedDeviceId = null
+                        _liveViewFrame.value = null
                         scanConnectedCameras(autoPromptPermission = false)
                     } else if (cam != null && cam.deviceId != activeDeviceId && pollJob?.isActive != true) {
                         scanConnectedCameras(autoPromptPermission = true)
@@ -146,6 +156,7 @@ class UsbCameraMonitor(
         activeSonyClient?.close()
         activeSonyClient = null
         activeDeviceId = null
+        _liveViewFrame.value = null
         if (registered) {
             runCatching { context.unregisterReceiver(usbReceiver) }
             registered = false
@@ -170,6 +181,7 @@ class UsbCameraMonitor(
             activeSonyClient?.close()
             activeSonyClient = null
             activeDeviceId = null
+            _liveViewFrame.value = null
 
             val otherDeviceHint = if (usbCount > 0) {
                 val names = allDevices.joinToString(", ") {
@@ -183,6 +195,7 @@ class UsbCameraMonitor(
                 isConnected = false,
                 hasPermission = false,
                 isPcRemoteReady = false,
+                isLiveViewActive = false,
                 connectionMode = UsbConnectionMode.DISCONNECTED,
                 detectedUsbCount = usbCount,
                 statusMessage = otherDeviceHint
@@ -199,10 +212,12 @@ class UsbCameraMonitor(
             pollJob = null
             activeSonyClient?.close()
             activeSonyClient = null
+            _liveViewFrame.value = null
             _state.value = UsbCameraState(
                 isConnected = true,
                 hasPermission = manager.hasPermission(cameraDevice),
                 isPcRemoteReady = false,
+                isLiveViewActive = false,
                 connectionMode = UsbConnectionMode.MASS_STORAGE_UNSUPPORTED,
                 deviceName = model,
                 vendorName = vendor,
@@ -218,10 +233,12 @@ class UsbCameraMonitor(
             pollJob = null
             activeSonyClient?.close()
             activeSonyClient = null
+            _liveViewFrame.value = null
             _state.value = _state.value.copy(
                 isConnected = true,
                 hasPermission = false,
                 isPcRemoteReady = false,
+                isLiveViewActive = false,
                 connectionMode = UsbConnectionMode.PERMISSION_REQUIRED,
                 deviceName = model,
                 vendorName = vendor,
@@ -258,12 +275,16 @@ class UsbCameraMonitor(
             return
         }
         if (manager.hasPermission(cameraDevice)) {
-            // Force fresh reconnect in case user switched camera USB mode between MTP <-> PC Remote
-            pollJob?.cancel()
-            pollJob = null
-            activeSonyClient?.close()
-            activeSonyClient = null
-            scanConnectedCameras(autoPromptPermission = false)
+            scope.launch(Dispatchers.IO) {
+                connectionMutex.withLock {
+                    pollJob?.cancelAndJoin()
+                    pollJob = null
+                    activeSonyClient?.close()
+                    activeSonyClient = null
+                    _liveViewFrame.value = null
+                }
+                scanConnectedCameras(autoPromptPermission = false)
+            }
             return
         }
         issuePermissionDialog(manager, cameraDevice)
@@ -295,43 +316,71 @@ class UsbCameraMonitor(
         vendor: String,
         model: String
     ) {
-        pollJob?.cancel()
+        val prevJob = pollJob
         seenHandles.clear()
+        _liveViewFrame.value = null
+
         pollJob = scope.launch(Dispatchers.IO) {
-            // 1. Try Sony PC Remote PTP first (required for live shooting on Sony A6400)
+            prevJob?.cancelAndJoin()
+            var handshakeDiag = ""
+
+            // 1. Try Sony PC Remote PTP first (required for Live View + live shooting on Sony A6400)
             if (device.vendorId == VENDOR_SONY && hasStillImageInterface(device)) {
                 val sonyClient = SonyPtpUsbClient(manager, device)
-                if (sonyClient.openAndHandshake()) {
+                val pcRemoteOk = sonyClient.openAndHandshake()
+                handshakeDiag = sonyClient.lastHandshakeDetail
+
+                if (pcRemoteOk) {
                     activeSonyClient = sonyClient
                     _state.value = _state.value.copy(
                         isConnected = true,
                         hasPermission = true,
                         isPcRemoteReady = true,
+                        isLiveViewActive = false,
                         connectionMode = UsbConnectionMode.SONY_PC_REMOTE,
                         deviceName = model,
                         vendorName = vendor,
-                        statusMessage = "$vendor $model terhubung (PC Remote) — potret dari kamera atau tablet!"
+                        handshakeDiagnostic = handshakeDiag,
+                        statusMessage = "$vendor $model terhubung (PC Remote) — Live View & Shutter aktif!"
                     )
                     try {
+                        var tick = 0
                         while (isActive && sonyClient.isConnected) {
-                            val newPhoto = sonyClient.pollAndDownloadCapturedJpeg(incomingDir)
-                            if (newPhoto != null && newPhoto.exists() && newPhoto.length() > 1024L) {
-                                _state.value = _state.value.copy(
-                                    pulledCount = _state.value.pulledCount + 1,
-                                    statusMessage = "Foto baru masuk dari $model: ${newPhoto.name}"
-                                )
-                                onNewPhotoCallback?.invoke(newPhoto)
+                            // Stream Live View frame at ~16 FPS
+                            if (sonyClient.liveViewSupported) {
+                                val frame = sonyClient.pollLiveViewBitmap()
+                                if (frame != null) {
+                                    _liveViewFrame.value = frame
+                                    if (!_state.value.isLiveViewActive) {
+                                        _state.value = _state.value.copy(isLiveViewActive = true)
+                                    }
+                                }
                             }
-                            delay(250L)
+
+                            // Check for newly snapped full-res photo every 4th loop (~220ms)
+                            if (tick % 4 == 0) {
+                                val newPhoto = sonyClient.pollAndDownloadCapturedJpeg(incomingDir)
+                                if (newPhoto != null && newPhoto.exists() && newPhoto.length() > 1024L) {
+                                    _state.value = _state.value.copy(
+                                        pulledCount = _state.value.pulledCount + 1,
+                                        statusMessage = "Foto baru masuk dari $model: ${newPhoto.name}"
+                                    )
+                                    onNewPhotoCallback?.invoke(newPhoto)
+                                }
+                            }
+                            tick++
+                            delay(55L)
                         }
                     } catch (e: Exception) {
                         _state.value = _state.value.copy(
                             isConnected = false,
                             isPcRemoteReady = false,
+                            isLiveViewActive = false,
                             connectionMode = UsbConnectionMode.DISCONNECTED,
                             statusMessage = "Koneksi PC Remote $model terputus: ${e.message}"
                         )
                     } finally {
+                        _liveViewFrame.value = null
                         sonyClient.close()
                         if (activeSonyClient === sonyClient) {
                             activeSonyClient = null
@@ -343,13 +392,15 @@ class UsbCameraMonitor(
                 }
             }
 
-            // 2. Fallback to standard Android MtpDevice (MTP mode or non-Sony PTP/MTP)
+            // 2. Fallback to standard Android MtpDevice (MTP mode does NOT expose Live View on Sony)
             val connection = manager.openDevice(device)
             if (connection == null) {
                 _state.value = _state.value.copy(
                     isConnected = false,
                     isPcRemoteReady = false,
+                    isLiveViewActive = false,
                     connectionMode = UsbConnectionMode.DISCONNECTED,
+                    handshakeDiagnostic = handshakeDiag,
                     statusMessage = "Gagal membuka port USB $vendor $model. Cabut & colok ulang kabel OTG."
                 )
                 return@launch
@@ -360,7 +411,9 @@ class UsbCameraMonitor(
                 connection.close()
                 _state.value = _state.value.copy(
                     isPcRemoteReady = false,
+                    isLiveViewActive = false,
                     connectionMode = UsbConnectionMode.DISCONNECTED,
+                    handshakeDiagnostic = handshakeDiag,
                     statusMessage = "Gagal membuka sesi MTP/PTP pada $vendor $model. Di Sony A6400 atur: MENU → Setup → USB Connection → PC Remote."
                 )
                 return@launch
@@ -370,11 +423,13 @@ class UsbCameraMonitor(
                 isConnected = true,
                 hasPermission = true,
                 isPcRemoteReady = false,
+                isLiveViewActive = false,
                 connectionMode = UsbConnectionMode.MTP_GALLERY,
                 deviceName = model,
                 vendorName = vendor,
+                handshakeDiagnostic = handshakeDiag,
                 statusMessage = if (device.vendorId == VENDOR_SONY) {
-                    "$vendor $model terhubung dalam mode MTP (hanya baca SD). Untuk memotret langsung, ubah USB Connection di Sony ke PC Remote."
+                    "$vendor $model terhubung dalam mode MTP (Sony tidak mengirim Live View di mode MTP). Ubah USB Connection di Sony ke PC Remote lalu ketuk Sambung Ulang."
                 } else {
                     "$vendor $model terhubung (MTP) — memantau foto baru"
                 }
@@ -412,6 +467,7 @@ class UsbCameraMonitor(
                 _state.value = _state.value.copy(
                     isConnected = false,
                     isPcRemoteReady = false,
+                    isLiveViewActive = false,
                     connectionMode = UsbConnectionMode.DISCONNECTED,
                     statusMessage = "Koneksi USB kamera terputus: ${e.message}"
                 )
@@ -422,8 +478,7 @@ class UsbCameraMonitor(
     }
 
     private fun findCameraDevice(manager: UsbManager): UsbDevice? {
-        val list = manager.deviceList.values
-        return list.firstOrNull { isLikelyCamera(it) }
+        return manager.deviceList.values.firstOrNull { isLikelyCamera(it) }
     }
 
     private fun hasStillImageInterface(device: UsbDevice): Boolean {

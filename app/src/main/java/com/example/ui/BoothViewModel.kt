@@ -3,6 +3,7 @@ package com.example.ui
 import android.app.Activity
 import android.app.PendingIntent
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -121,6 +122,8 @@ class BoothViewModel(
 
     private val _events = MutableSharedFlow<BoothEvent>(extraBufferCapacity = 16)
     val events: SharedFlow<BoothEvent> = _events.asSharedFlow()
+
+    val usbLiveViewFrame: StateFlow<Bitmap?> = usbCameraMonitor.liveViewFrame
 
     private val _isProcessing = MutableStateFlow(false)
     private val _lastProcessingMs = MutableStateFlow(0L)
