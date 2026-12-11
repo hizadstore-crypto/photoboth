@@ -44,6 +44,7 @@ data class UsbCameraState(
     val vendorName: String = "",
     val detectedUsbCount: Int = 0,
     val handshakeDiagnostic: String = "",
+    val liveViewDiagnostic: String = "",
     val statusMessage: String = "Hubungkan Sony A6400 via kabel USB-C OTG (set USB Connection = PC Remote)",
     val pulledCount: Int = 0
 )
@@ -351,10 +352,21 @@ class UsbCameraMonitor(
                                 val frame = sonyClient.pollLiveViewBitmap()
                                 if (frame != null) {
                                     _liveViewFrame.value = frame
-                                    if (!_state.value.isLiveViewActive) {
-                                        _state.value = _state.value.copy(isLiveViewActive = true)
+                                    if (!_state.value.isLiveViewActive || _state.value.liveViewDiagnostic != sonyClient.lastLiveViewDiagnostic) {
+                                        _state.value = _state.value.copy(
+                                            isLiveViewActive = true,
+                                            liveViewDiagnostic = sonyClient.lastLiveViewDiagnostic
+                                        )
                                     }
+                                } else if (tick % 8 == 0 && _state.value.liveViewDiagnostic != sonyClient.lastLiveViewDiagnostic) {
+                                    _state.value = _state.value.copy(
+                                        liveViewDiagnostic = sonyClient.lastLiveViewDiagnostic
+                                    )
                                 }
+                            } else if (_state.value.liveViewDiagnostic != sonyClient.lastLiveViewDiagnostic) {
+                                _state.value = _state.value.copy(
+                                    liveViewDiagnostic = sonyClient.lastLiveViewDiagnostic
+                                )
                             }
 
                             // Check for newly snapped full-res photo every 4th loop (~220ms)

@@ -931,6 +931,7 @@ private fun CameraStageArea(
                 SonyPcRemoteLiveViewStage(
                     deviceTitle = "${uiState.usbState.vendorName} ${uiState.usbState.deviceName}".trim(),
                     liveViewFrame = usbLiveViewFrame,
+                    liveViewDiagnostic = uiState.usbState.liveViewDiagnostic,
                     pulledCount = uiState.usbState.pulledCount,
                     aspectRatioPreset = uiState.activeTheme?.aspectRatioEnum ?: AspectRatioPreset.RATIO_3_2,
                     onReconnectCamera = onReconnectCamera
@@ -970,6 +971,7 @@ private fun CameraStageArea(
 private fun SonyPcRemoteLiveViewStage(
     deviceTitle: String,
     liveViewFrame: Bitmap?,
+    liveViewDiagnostic: String,
     pulledCount: Int,
     aspectRatioPreset: AspectRatioPreset,
     onReconnectCamera: () -> Unit
@@ -997,7 +999,7 @@ private fun SonyPcRemoteLiveViewStage(
                     .align(Alignment.Center)
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 CircularProgressIndicator(color = EditorialGold)
                 Text(
@@ -1007,11 +1009,19 @@ private fun SonyPcRemoteLiveViewStage(
                     textAlign = TextAlign.Center
                 )
                 Text(
-                    text = "Anda sudah bisa memotret dari tombol shutter kamera atau tombol di kanan.",
+                    text = "Pastikan layar kamera Sony tidak berada di dalam MENU (harus di tampilan potret normal). Anda sudah bisa memotret dari tombol kamera atau tombol kanan.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
+                if (liveViewDiagnostic.isNotBlank()) {
+                    Text(
+                        text = "Diagnostik Live View: $liveViewDiagnostic",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StudioTeal,
+                        textAlign = TextAlign.Center
+                    )
+                }
                 OutlinedButton(onClick = onReconnectCamera) {
                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
