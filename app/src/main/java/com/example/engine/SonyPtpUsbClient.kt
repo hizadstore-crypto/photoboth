@@ -38,8 +38,10 @@ class SonyPtpUsbClient(
     private var intrIn: UsbEndpoint? = null
 
     private val txId = AtomicInteger(0)
+    private var sessionOpened = false
     private var isSonyVendorHandshakeOk = false
     private var consecutiveLiveViewErrors = 0
+    private var lastIoError: String = ""
     var liveViewSupported: Boolean = true
         private set
 
@@ -95,22 +97,64 @@ class SonyPtpUsbClient(
         bulkOut = outEp
         bulkIn = inEp
         intrIn = intEp
-        txId.set(0)
+        sessionOpened = false
+        lastIoError = ""
         liveViewSupported = true
         consecutiveLiveViewErrors = 0
 
-        // Step 1: Standard PTP OpenSession (0x1002, sessionId = 1)
-        var openResp = sendPtpCommand(OP_OPEN_SESSION, intArrayOf(1))
-        if (openResp?.code == RESP_SESSION_ALREADY_OPEN || openResp?.code == RESP_DEVICE_BUSY) {
-            sendPtpCommand(OP_CLOSE_SESSION, intArrayOf())
-            Thread.sleep(180L)
-            openResp = sendPtpCommand(OP_OPEN_SESSION, intArrayOf(1))
+        // Clear any leftover endpoint stalls/ZLPs from previous sessions or system MTP probe
+        clearEndpointHalt(conn, outEp)
+        clearEndpointHalt(conn, inEp)
+        drainBulkIn(conn, inEp)
+
+        // Step 1: Standard PTP OpenSession (0x1002, sessionId = 1, transactionId = 0)
+        txId.set(0)
+        var openResp = sendPtpCommand(OP_OPEN_SESSION, intArrayOf(1), timeoutMs = 2500)
+
+        if (openResp == null) {
+            // Stage 1 recovery: clear endpoint halts, attempt CloseSession, drain bulkIn, retry
+            clearEndpointHalt(conn, outEp)
+            clearEndpointHalt(conn, inEp)
+            drainBulkIn(conn, inEp)
+            sendPtpCommand(OP_CLOSE_SESSION, intArrayOf(), timeoutMs = 600)
+            drainBulkIn(conn, inEp)
+            Thread.sleep(160L)
+            txId.set(0)
+            openResp = sendPtpCommand(OP_OPEN_SESSION, intArrayOf(1), timeoutMs = 2500)
         }
+
+        if (openResp == null) {
+            // Stage 2 recovery: USB Still Image Class-Specific Reset (0x66) + re-claim interface
+            ptpClassReset(conn, iface)
+            Thread.sleep(250L)
+            runCatching { conn.releaseInterface(iface) }
+            Thread.sleep(150L)
+            if (conn.claimInterface(iface, true)) {
+                clearEndpointHalt(conn, outEp)
+                clearEndpointHalt(conn, inEp)
+                drainBulkIn(conn, inEp)
+                txId.set(0)
+                openResp = sendPtpCommand(OP_OPEN_SESSION, intArrayOf(1), timeoutMs = 2500)
+            }
+        }
+
+        if (openResp?.code == RESP_SESSION_ALREADY_OPEN || openResp?.code == RESP_DEVICE_BUSY) {
+            sendPtpCommand(OP_CLOSE_SESSION, intArrayOf(), timeoutMs = 1000)
+            Thread.sleep(180L)
+            txId.set(0)
+            openResp = sendPtpCommand(OP_OPEN_SESSION, intArrayOf(1), timeoutMs = 2500)
+        }
+
         if (openResp == null || (openResp.code != RESP_OK && openResp.code != RESP_SESSION_ALREADY_OPEN)) {
-            lastHandshakeDetail = "OpenSession=${hexCode(openResp?.code)}"
+            lastHandshakeDetail = if (openResp == null) {
+                "OpenSession=TIMEOUT/NULL (${lastIoError.ifBlank { "no-detail" }})"
+            } else {
+                "OpenSession=${hexCode(openResp.code)}"
+            }
             close()
             return false
         }
+        sessionOpened = true
 
         // Step 2: Standard PTP device & storage query (matches libgphoto2 Sony init sequence)
         val devInfo = sendPtpCommand(OP_GET_DEVICE_INFO, intArrayOf())
@@ -470,9 +514,19 @@ class SonyPtpUsbClient(
         dataOut: ByteArray? = null,
         timeoutMs: Int = 3000
     ): PtpResponse? {
-        val conn = connection ?: return null
-        val outEp = bulkOut ?: return null
-        val inEp = bulkIn ?: return null
+        val conn = connection ?: run {
+            lastIoError = "NO_CONN"
+            return null
+        }
+        val outEp = bulkOut ?: run {
+            lastIoError = "NO_OUT_EP"
+            return null
+        }
+        val inEp = bulkIn ?: run {
+            lastIoError = "NO_IN_EP"
+            return null
+        }
+        lastIoError = ""
 
         val transaction = txId.getAndIncrement()
         val cmdLen = 12 + params.size * 4
@@ -484,7 +538,9 @@ class SonyPtpUsbClient(
             params.forEach { putInt(it) }
         }.array()
 
-        if (conn.bulkTransfer(outEp, cmdBuf, cmdBuf.size, timeoutMs) != cmdBuf.size) {
+        val cmdWritten = conn.bulkTransfer(outEp, cmdBuf, cmdBuf.size, timeoutMs)
+        if (cmdWritten != cmdBuf.size) {
+            lastIoError = "OUT_CMD=$cmdWritten/${cmdBuf.size}"
             return null
         }
 
@@ -497,7 +553,9 @@ class SonyPtpUsbClient(
                 putInt(transaction)
                 put(dataOut)
             }.array()
-            if (conn.bulkTransfer(outEp, dataBuf, dataBuf.size, timeoutMs) != dataBuf.size) {
+            val dataWritten = conn.bulkTransfer(outEp, dataBuf, dataBuf.size, timeoutMs)
+            if (dataWritten != dataBuf.size) {
+                lastIoError = "OUT_DATA=$dataWritten/${dataBuf.size}"
                 return null
             }
         }
@@ -508,13 +566,29 @@ class SonyPtpUsbClient(
         val readBuf = ByteArray(chunkSize)
 
         while (true) {
-            val firstRead = conn.bulkTransfer(inEp, readBuf, readBuf.size, timeoutMs)
-            if (firstRead < 12) return null
+            var firstRead: Int
+            var zlpCount = 0
+            while (true) {
+                firstRead = conn.bulkTransfer(inEp, readBuf, readBuf.size, timeoutMs)
+                if (firstRead == 0 && zlpCount < 3) {
+                    zlpCount++
+                    continue
+                }
+                break
+            }
+            if (firstRead < 12) {
+                lastIoError = "IN_HDR=$firstRead(zlp=$zlpCount)"
+                return null
+            }
 
             val headerBb = ByteBuffer.wrap(readBuf, 0, firstRead).order(ByteOrder.LITTLE_ENDIAN)
             val totalLen = headerBb.getInt(0).toLong() and 0xFFFFFFFFL
             val containerType = headerBb.getShort(4).toInt() and 0xFFFF
             val containerCode = headerBb.getShort(6).toInt() and 0xFFFF
+            if (totalLen < 12L) {
+                lastIoError = "BAD_LEN=$totalLen"
+                return null
+            }
 
             val bodyStream = ByteArrayOutputStream()
             val initialPayloadLen = (firstRead - 12).coerceAtLeast(0)
@@ -529,7 +603,10 @@ class SonyPtpUsbClient(
                 var prevRead = firstRead
                 while (prevRead >= chunkSize || (prevRead > 0 && prevRead % maxPkt == 0)) {
                     val more = conn.bulkTransfer(inEp, readBuf, readBuf.size, timeoutMs)
-                    if (more < 0) return null
+                    if (more < 0) {
+                        lastIoError = "IN_STREAM=$more"
+                        return null
+                    }
                     if (more == 0) break
                     bodyStream.write(readBuf, 0, more)
                     prevRead = more
@@ -537,7 +614,10 @@ class SonyPtpUsbClient(
             } else {
                 while (accumulated < totalLen) {
                     val more = conn.bulkTransfer(inEp, readBuf, readBuf.size, timeoutMs)
-                    if (more < 0) return null
+                    if (more < 0) {
+                        lastIoError = "IN_MORE=$more($accumulated/$totalLen)"
+                        return null
+                    }
                     if (more == 0) break
                     bodyStream.write(readBuf, 0, more)
                     accumulated += more.toLong()
@@ -547,14 +627,45 @@ class SonyPtpUsbClient(
             when (containerType) {
                 TYPE_DATA -> payloadBytes = bodyStream.toByteArray()
                 TYPE_RESPONSE -> return PtpResponse(code = containerCode, data = payloadBytes)
-                else -> return null
+                else -> {
+                    lastIoError = "BAD_TYPE=0x${containerType.toString(16)}"
+                    return null
+                }
             }
+        }
+    }
+
+    private fun clearEndpointHalt(conn: UsbDeviceConnection, ep: UsbEndpoint) {
+        // USB CLEAR_FEATURE (0x01) for ENDPOINT_HALT (0x00), bmRequestType = 0x02 (Standard | Host->Endpoint)
+        runCatching {
+            conn.controlTransfer(0x02, 0x01, 0x00, ep.address, null, 0, 500)
+        }
+    }
+
+    private fun drainBulkIn(conn: UsbDeviceConnection, inEp: UsbEndpoint) {
+        val drainBuf = ByteArray(16384)
+        for (i in 0 until 4) {
+            val n = conn.bulkTransfer(inEp, drainBuf, drainBuf.size, 60)
+            if (n <= 0) break
+        }
+    }
+
+    private fun ptpClassReset(conn: UsbDeviceConnection, iface: UsbInterface) {
+        // USB Still Image Class-Specific Reset Request (bmRequestType=0x21, bRequest=0x66)
+        runCatching {
+            conn.controlTransfer(0x21, 0x66, 0, iface.id, null, 0, 1000)
         }
     }
 
     fun close() {
         val conn = connection
         val iface = usbInterface
+        if (conn != null && sessionOpened) {
+            runCatching {
+                sendPtpCommand(OP_CLOSE_SESSION, intArrayOf(), timeoutMs = 400)
+            }
+        }
+        sessionOpened = false
         if (conn != null && iface != null) {
             runCatching { conn.releaseInterface(iface) }
         }

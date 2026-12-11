@@ -322,7 +322,10 @@ class UsbCameraMonitor(
         _liveViewFrame.value = null
 
         pollJob = scope.launch(Dispatchers.IO) {
-            prevJob?.cancelAndJoin()
+            if (prevJob != null) {
+                prevJob.cancelAndJoin()
+                delay(150L)
+            }
             var handshakeDiag = ""
 
             // 1. Try Sony PC Remote PTP first (required for Live View + live shooting on Sony A6400)
@@ -441,7 +444,14 @@ class UsbCameraMonitor(
                 vendorName = vendor,
                 handshakeDiagnostic = handshakeDiag,
                 statusMessage = if (device.vendorId == VENDOR_SONY) {
-                    "$vendor $model terhubung dalam mode MTP (Sony tidak mengirim Live View di mode MTP). Ubah USB Connection di Sony ke PC Remote lalu ketuk Sambung Ulang."
+                    when {
+                        handshakeDiag.contains("OpenSession=TIMEOUT/NULL") ->
+                            "$vendor $model terhubung ke MTP sementara karena sesi PC Remote USB sempat tertahan. Matikan-nyalakan kamera atau cabut-colok kabel USB lalu ketuk Sambung Ulang."
+                        handshakeDiag.contains("0x2005") ->
+                            "$vendor $model masih dalam mode MTP (Sony tidak mengirim Live View di mode MTP). Ubah USB Connection di Sony ke PC Remote lalu ketuk Sambung Ulang."
+                        else ->
+                            "$vendor $model masuk mode MTP sementara ($handshakeDiag). Pastikan USB Connection di Sony = PC Remote lalu ketuk Sambung Ulang."
+                    }
                 } else {
                     "$vendor $model terhubung (MTP) — memantau foto baru"
                 }
