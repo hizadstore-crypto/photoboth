@@ -345,12 +345,13 @@ class UsbCameraMonitor(
                         deviceName = model,
                         vendorName = vendor,
                         handshakeDiagnostic = handshakeDiag,
+                        liveViewDiagnostic = sonyClient.lastLiveViewDiagnostic,
                         statusMessage = "$vendor $model terhubung (PC Remote) — Live View & Shutter aktif!"
                     )
                     try {
                         var tick = 0
                         while (isActive && sonyClient.isConnected) {
-                            // Stream Live View frame at ~16 FPS
+                            // Stream Live View frame
                             if (sonyClient.liveViewSupported) {
                                 val frame = sonyClient.pollLiveViewBitmap()
                                 if (frame != null) {
@@ -361,7 +362,7 @@ class UsbCameraMonitor(
                                             liveViewDiagnostic = sonyClient.lastLiveViewDiagnostic
                                         )
                                     }
-                                } else if (tick % 8 == 0 && _state.value.liveViewDiagnostic != sonyClient.lastLiveViewDiagnostic) {
+                                } else if (_state.value.liveViewDiagnostic != sonyClient.lastLiveViewDiagnostic) {
                                     _state.value = _state.value.copy(
                                         liveViewDiagnostic = sonyClient.lastLiveViewDiagnostic
                                     )
@@ -372,9 +373,12 @@ class UsbCameraMonitor(
                                 )
                             }
 
-                            // Check for newly snapped full-res photo every 4th loop (~220ms)
+                            // Check interrupt endpoint every 4th loop, full property table every 12th loop
                             if (tick % 4 == 0) {
-                                val newPhoto = sonyClient.pollAndDownloadCapturedJpeg(incomingDir)
+                                val newPhoto = sonyClient.pollAndDownloadCapturedJpeg(
+                                    outputDir = incomingDir,
+                                    checkPropertyTable = (tick % 12 == 0)
+                                )
                                 if (newPhoto != null && newPhoto.exists() && newPhoto.length() > 1024L) {
                                     _state.value = _state.value.copy(
                                         pulledCount = _state.value.pulledCount + 1,

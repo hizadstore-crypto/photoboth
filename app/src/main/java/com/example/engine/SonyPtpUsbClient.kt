@@ -40,6 +40,8 @@ class SonyPtpUsbClient(
     private val txId = AtomicInteger(0)
     private var sessionOpened = false
     private var isSonyVendorHandshakeOk = false
+    private var skipLiveViewObjectInfo = false
+    private var initialPropsSummary = ""
     private var consecutiveLiveViewErrors = 0
     private var lastIoError: String = ""
     var liveViewSupported: Boolean = true
@@ -98,6 +100,8 @@ class SonyPtpUsbClient(
         bulkIn = inEp
         intrIn = intEp
         sessionOpened = false
+        skipLiveViewObjectInfo = false
+        initialPropsSummary = ""
         lastIoError = ""
         liveViewSupported = true
         consecutiveLiveViewErrors = 0
@@ -207,15 +211,16 @@ class SonyPtpUsbClient(
             isSonyVendorHandshakeOk = true
             lastHandshakeDetail = "PC Remote OK (Ext=${ext.data.size}B)"
 
-            // Warm up Sony property table & probe LiveViewStatus (0xD221)
-            sendPtpCommand(OP_SONY_GET_ALL_DEVICE_PROP_INFO, intArrayOf(), timeoutMs = 4000)
-            val lvStatus = sendPtpCommand(OP_GET_DEVICE_PROP_VALUE, intArrayOf(PROP_LIVE_VIEW_STATUS))
-            val lvVal = if (lvStatus?.code == RESP_OK && lvStatus.data.isNotEmpty()) {
-                lvStatus.data[0].toInt() and 0xFF
+            // Warm up Sony property table (0x9209) & read LiveViewStatus (0xD221) without sending 0x1015
+            val allProps = sendPtpCommand(OP_SONY_GET_ALL_DEVICE_PROP_INFO, intArrayOf(), timeoutMs = 4000)
+            val propsErr = if (allProps == null) "($lastIoError)" else ""
+            val lvVal = if (allProps?.code == RESP_OK && allProps.data.size >= 16) {
+                extractIntPropFromAllProps(allProps.data, PROP_LIVE_VIEW_STATUS) ?: -1
             } else {
                 -1
             }
-            lastLiveViewDiagnostic = "LV(0xD221)=$lvVal"
+            initialPropsSummary = "Props=${hexCode(allProps?.code)}$propsErr(${allProps?.data?.size ?: 0}B) LV=$lvVal"
+            lastLiveViewDiagnostic = initialPropsSummary
         }
 
         return isSonyVendorHandshakeOk
@@ -239,31 +244,46 @@ class SonyPtpUsbClient(
     fun pollLiveViewBitmap(): Bitmap? {
         if (!isConnected || !isSonyVendorHandshakeOk || !liveViewSupported) return null
 
-        val infoResp = sendPtpCommand(OP_GET_OBJECT_INFO, intArrayOf(HANDLE_SONY_LIVEVIEW), timeoutMs = 1500)
-        val infoCode = infoResp?.code
-        // Note: Sony A6400 often returns compressedSize = 0 in GetObjectInfo for virtual handle 0xFFFFC002,
-        // and some firmwares work even if GetObjectInfo returns 0x2005, so only bail on DeviceBusy/null.
-        if (infoResp == null || infoCode == RESP_DEVICE_BUSY) {
-            lastLiveViewDiagnostic = "Info(0xFFFFC002)=${hexCode(infoCode)}"
+        var infoCode: Int? = null
+        var infoErr = ""
+        if (!skipLiveViewObjectInfo) {
+            val infoResp = sendPtpCommand(OP_GET_OBJECT_INFO, intArrayOf(HANDLE_SONY_LIVEVIEW), timeoutMs = 1500)
+            infoCode = infoResp?.code
+            if (infoResp == null) {
+                infoErr = lastIoError
+                // Recover bulk pipe and still try direct GetObject(0xFFFFC002) below
+                recoverBulkPipe()
+            } else if (infoCode == RESP_DEVICE_BUSY) {
+                lastLiveViewDiagnostic = "$initialPropsSummary | Info=0x2019"
+                return null
+            }
+        }
+
+        val objResp = sendPtpCommand(OP_GET_OBJECT, intArrayOf(HANDLE_SONY_LIVEVIEW), timeoutMs = 2500)
+        val objCode = objResp?.code
+        if (objResp == null || objCode != RESP_OK) {
+            val objErr = if (objResp == null) "($lastIoError)" else ""
+            val infoLabel = when {
+                skipLiveViewObjectInfo -> "SKIP"
+                infoCode == null -> "NULL($infoErr)"
+                else -> hexCode(infoCode)
+            }
+            lastLiveViewDiagnostic = "$initialPropsSummary | Info=$infoLabel Obj=${hexCode(objCode)}$objErr"
+            if (objResp == null) {
+                recoverBulkPipe()
+            }
+            consecutiveLiveViewErrors++
             return null
         }
 
-        val objResp = sendPtpCommand(OP_GET_OBJECT, intArrayOf(HANDLE_SONY_LIVEVIEW), timeoutMs = 3000)
-        val objCode = objResp?.code
-        if (objResp == null || objCode != RESP_OK) {
-            lastLiveViewDiagnostic = "Info=${hexCode(infoCode)} Obj=${hexCode(objCode)}"
-            if (objCode == RESP_OPERATION_NOT_SUPPORTED || objCode == RESP_INVALID_OBJECT_HANDLE) {
-                consecutiveLiveViewErrors++
-                if (consecutiveLiveViewErrors >= 10) {
-                    liveViewSupported = false
-                }
-            }
-            return null
+        // If GetObject succeeded while GetObjectInfo failed/unsupported, skip GetObjectInfo on subsequent frames
+        if (!skipLiveViewObjectInfo && infoCode != RESP_OK) {
+            skipLiveViewObjectInfo = true
         }
 
         val payload = objResp.data
         if (payload.size < 256) {
-            lastLiveViewDiagnostic = "Info=${hexCode(infoCode)} Obj=OK (${payload.size}B)"
+            lastLiveViewDiagnostic = "$initialPropsSummary | Obj=OK (${payload.size}B)"
             return null
         }
 
@@ -294,7 +314,7 @@ class SonyPtpUsbClient(
      * Checks interrupt events and Sony ObjectInMemory (0xD215) to detect and pull
      * a newly captured JPEG photo from the camera RAM buffer (0xFFFFC001).
      */
-    fun pollAndDownloadCapturedJpeg(outputDir: File): File? {
+    fun pollAndDownloadCapturedJpeg(outputDir: File, checkPropertyTable: Boolean = true): File? {
         if (!isConnected || !isSonyVendorHandshakeOk) return null
 
         var targetHandle: Int? = null
@@ -315,8 +335,8 @@ class SonyPtpUsbClient(
             }
         }
 
-        // 2. Poll Sony ObjectInMemory (0xD215) safely (>= 0x8000 means buffer is ready)
-        if (targetHandle == null) {
+        // 2. Poll Sony ObjectInMemory (0xD215) periodically (>= 0x8000 means buffer is ready)
+        if (targetHandle == null && checkPropertyTable) {
             val objInMem = readSonyObjectInMemoryFlag()
             if (objInMem != null && (objInMem and 0x8000) != 0) {
                 targetHandle = HANDLE_SONY_RAM_OBJECT
@@ -415,20 +435,14 @@ class SonyPtpUsbClient(
     }
 
     private fun readSonyObjectInMemoryFlag(): Int? {
-        val direct = sendPtpCommand(OP_GET_DEVICE_PROP_VALUE, intArrayOf(PROP_OBJECT_IN_MEMORY))
-        if (direct != null && direct.code == RESP_OK && direct.data.size >= 2) {
-            val bb = ByteBuffer.wrap(direct.data).order(ByteOrder.LITTLE_ENDIAN)
-            return if (direct.data.size >= 4) bb.getInt(0) else (bb.getShort(0).toInt() and 0xFFFF)
-        }
-
         val allProps = sendPtpCommand(OP_SONY_GET_ALL_DEVICE_PROP_INFO, intArrayOf(), timeoutMs = 4000)
         if (allProps != null && allProps.code == RESP_OK && allProps.data.size >= 16) {
-            return extractObjectInMemoryFromAllProps(allProps.data)
+            return extractIntPropFromAllProps(allProps.data, PROP_OBJECT_IN_MEMORY)
         }
         return null
     }
 
-    private fun extractObjectInMemoryFromAllProps(data: ByteArray): Int? {
+    private fun extractIntPropFromAllProps(data: ByteArray, targetProp: Int): Int? {
         if (data.size < 8) return null
         val bb = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
         val count = bb.getLong(0).coerceAtMost(512L).toInt()
@@ -445,11 +459,12 @@ class SonyPtpUsbClient(
             val curSize = ptpDataTypeByteSize(dataType, data, pos) ?: break
             pos += curSize
 
-            if (propCode == PROP_OBJECT_IN_MEMORY && currentStart + 2 <= data.size) {
-                return if (curSize >= 4) {
-                    bb.getInt(currentStart)
-                } else {
-                    bb.getShort(currentStart).toInt() and 0xFFFF
+            if (propCode == targetProp && currentStart < data.size) {
+                return when {
+                    curSize >= 4 && currentStart + 4 <= data.size -> bb.getInt(currentStart)
+                    curSize >= 2 && currentStart + 2 <= data.size -> bb.getShort(currentStart).toInt() and 0xFFFF
+                    curSize >= 1 && currentStart + 1 <= data.size -> data[currentStart].toInt() and 0xFF
+                    else -> null
                 }
             }
 
@@ -484,6 +499,20 @@ class SonyPtpUsbClient(
             0x0005, 0x0006 -> 4
             0x0007, 0x0008 -> 8
             0x0009, 0x000A -> 16
+            in 0x4001..0x400A -> {
+                if (pos + 4 > data.size) return null
+                val elemSize = when (dataType and 0x000F) {
+                    1, 2 -> 1
+                    3, 4 -> 2
+                    5, 6 -> 4
+                    7, 8 -> 8
+                    9, 10 -> 16
+                    else -> return null
+                }
+                val arrCount = ByteBuffer.wrap(data, pos, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+                if (arrCount > 1024L) return null
+                4 + (arrCount.toInt() * elemSize)
+            }
             0xFFFF -> {
                 if (pos >= data.size) return null
                 val chars = data[pos].toInt() and 0xFF
@@ -612,13 +641,21 @@ class SonyPtpUsbClient(
                     prevRead = more
                 }
             } else {
+                var zeroMore = 0
                 while (accumulated < totalLen) {
                     val more = conn.bulkTransfer(inEp, readBuf, readBuf.size, timeoutMs)
                     if (more < 0) {
                         lastIoError = "IN_MORE=$more($accumulated/$totalLen)"
                         return null
                     }
-                    if (more == 0) break
+                    if (more == 0) {
+                        if (zeroMore < 2) {
+                            zeroMore++
+                            continue
+                        }
+                        break
+                    }
+                    zeroMore = 0
                     bodyStream.write(readBuf, 0, more)
                     accumulated += more.toLong()
                 }
@@ -632,6 +669,15 @@ class SonyPtpUsbClient(
                     return null
                 }
             }
+        }
+    }
+
+    private fun recoverBulkPipe() {
+        val conn = connection ?: return
+        bulkOut?.let { clearEndpointHalt(conn, it) }
+        bulkIn?.let {
+            clearEndpointHalt(conn, it)
+            drainBulkIn(conn, it)
         }
     }
 
