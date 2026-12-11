@@ -11,6 +11,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.CameraSource
 import com.example.data.model.OperationMode
 import com.example.data.model.PrintLayout
+import com.example.data.model.PrintOrientation
+import com.example.data.model.PrintPaperSize
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -30,7 +32,9 @@ data class BoothSettings(
     val previewAutoAdvanceSeconds: Int = 6,
     val qrAutoReturnSeconds: Int = 20,
     val autoPrintEnabled: Boolean = false,
-    val printLayout: PrintLayout = PrintLayout.TWO_PER_PAGE,
+    val printPaperSize: PrintPaperSize = PrintPaperSize.A6,
+    val printOrientation: PrintOrientation = PrintOrientation.PORTRAIT,
+    val printLayout: PrintLayout = PrintLayout.ONE_PER_PAGE,
     val printCutLines: Boolean = true,
     val uploadOriginalToDrive: Boolean = false,
     val wifiOnlyUpload: Boolean = false,
@@ -67,6 +71,8 @@ class SettingsRepository(private val context: Context) {
         val PREVIEW_AUTO_ADVANCE = intPreferencesKey("preview_auto_advance")
         val QR_AUTO_RETURN = intPreferencesKey("qr_auto_return")
         val AUTO_PRINT = booleanPreferencesKey("auto_print")
+        val PRINT_PAPER_SIZE = stringPreferencesKey("print_paper_size")
+        val PRINT_ORIENTATION = stringPreferencesKey("print_orientation")
         val PRINT_LAYOUT = stringPreferencesKey("print_layout")
         val PRINT_CUT_LINES = booleanPreferencesKey("print_cut_lines")
         val UPLOAD_ORIGINAL = booleanPreferencesKey("upload_original")
@@ -107,9 +113,15 @@ class SettingsRepository(private val context: Context) {
             previewAutoAdvanceSeconds = prefs[Keys.PREVIEW_AUTO_ADVANCE] ?: 6,
             qrAutoReturnSeconds = prefs[Keys.QR_AUTO_RETURN] ?: 20,
             autoPrintEnabled = prefs[Keys.AUTO_PRINT] ?: false,
+            printPaperSize = runCatching {
+                PrintPaperSize.valueOf(prefs[Keys.PRINT_PAPER_SIZE] ?: PrintPaperSize.A6.name)
+            }.getOrDefault(PrintPaperSize.A6),
+            printOrientation = runCatching {
+                PrintOrientation.valueOf(prefs[Keys.PRINT_ORIENTATION] ?: PrintOrientation.PORTRAIT.name)
+            }.getOrDefault(PrintOrientation.PORTRAIT),
             printLayout = runCatching {
-                PrintLayout.valueOf(prefs[Keys.PRINT_LAYOUT] ?: PrintLayout.TWO_PER_PAGE.name)
-            }.getOrDefault(PrintLayout.TWO_PER_PAGE),
+                PrintLayout.valueOf(prefs[Keys.PRINT_LAYOUT] ?: PrintLayout.ONE_PER_PAGE.name)
+            }.getOrDefault(PrintLayout.ONE_PER_PAGE),
             printCutLines = prefs[Keys.PRINT_CUT_LINES] ?: true,
             uploadOriginalToDrive = prefs[Keys.UPLOAD_ORIGINAL] ?: false,
             wifiOnlyUpload = prefs[Keys.WIFI_ONLY_UPLOAD] ?: false,
@@ -151,9 +163,15 @@ class SettingsRepository(private val context: Context) {
                 previewAutoAdvanceSeconds = prefs[Keys.PREVIEW_AUTO_ADVANCE] ?: 6,
                 qrAutoReturnSeconds = prefs[Keys.QR_AUTO_RETURN] ?: 20,
                 autoPrintEnabled = prefs[Keys.AUTO_PRINT] ?: false,
+                printPaperSize = runCatching {
+                    PrintPaperSize.valueOf(prefs[Keys.PRINT_PAPER_SIZE] ?: PrintPaperSize.A6.name)
+                }.getOrDefault(PrintPaperSize.A6),
+                printOrientation = runCatching {
+                    PrintOrientation.valueOf(prefs[Keys.PRINT_ORIENTATION] ?: PrintOrientation.PORTRAIT.name)
+                }.getOrDefault(PrintOrientation.PORTRAIT),
                 printLayout = runCatching {
-                    PrintLayout.valueOf(prefs[Keys.PRINT_LAYOUT] ?: PrintLayout.TWO_PER_PAGE.name)
-                }.getOrDefault(PrintLayout.TWO_PER_PAGE),
+                    PrintLayout.valueOf(prefs[Keys.PRINT_LAYOUT] ?: PrintLayout.ONE_PER_PAGE.name)
+                }.getOrDefault(PrintLayout.ONE_PER_PAGE),
                 printCutLines = prefs[Keys.PRINT_CUT_LINES] ?: true,
                 uploadOriginalToDrive = prefs[Keys.UPLOAD_ORIGINAL] ?: false,
                 wifiOnlyUpload = prefs[Keys.WIFI_ONLY_UPLOAD] ?: false,
@@ -187,6 +205,8 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.PREVIEW_AUTO_ADVANCE] = updated.previewAutoAdvanceSeconds
             prefs[Keys.QR_AUTO_RETURN] = updated.qrAutoReturnSeconds
             prefs[Keys.AUTO_PRINT] = updated.autoPrintEnabled
+            prefs[Keys.PRINT_PAPER_SIZE] = updated.printPaperSize.name
+            prefs[Keys.PRINT_ORIENTATION] = updated.printOrientation.name
             prefs[Keys.PRINT_LAYOUT] = updated.printLayout.name
             prefs[Keys.PRINT_CUT_LINES] = updated.printCutLines
             prefs[Keys.UPLOAD_ORIGINAL] = updated.uploadOriginalToDrive

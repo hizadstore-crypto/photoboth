@@ -164,4 +164,16 @@ data class BoothThemeEntity(
                 else -> 1
             }
         }
+
+    val isLandscapeTheme: Boolean
+        get() = aspectRatioEnum.isLandscape
+
+    val isPortraitTheme: Boolean
+        get() = aspectRatioEnum.isPortrait
+
+    val isSquareTheme: Boolean
+        get() = aspectRatioEnum.isSquare
+
+    val orientationLabel: String
+        get() = aspectRatioEnum.orientationLabel
 }

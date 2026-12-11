@@ -23,6 +23,8 @@ import com.example.data.model.OperationMode
 import com.example.data.model.PhotoFilter
 import com.example.data.model.PhotoStatus
 import com.example.data.model.PrintLayout
+import com.example.data.model.PrintOrientation
+import com.example.data.model.PrintPaperSize
 import com.example.data.remote.DriveAuthOutcome
 import com.example.engine.A4PrintManager
 import com.example.engine.EmbeddedFtpServer
@@ -101,6 +103,8 @@ sealed class BoothEvent {
     data class LaunchPrint(
         val photoIds: List<Long>,
         val photoFiles: List<File>,
+        val paperSize: PrintPaperSize,
+        val orientation: PrintOrientation,
         val layout: PrintLayout,
         val showCutLines: Boolean,
         val jobName: String,
@@ -561,10 +565,12 @@ class BoothViewModel(
                 BoothEvent.LaunchPrint(
                     photoIds = listOf(photo.id),
                     photoFiles = listOf(file),
+                    paperSize = settings.printPaperSize,
+                    orientation = settings.printOrientation,
                     layout = settings.printLayout,
                     showCutLines = settings.printCutLines,
-                    jobName = "LensaBooth_Foto_${photo.sequenceNumber}",
-                    successMessage = "Dikirim ke layanan cetak A4 (${settings.printLayout.label})"
+                    jobName = "LensaBooth_${settings.printPaperSize.shortLabel}_Foto_${photo.sequenceNumber}",
+                    successMessage = "Dikirim ke cetak ${settings.printPaperSize.shortLabel} ${settings.printOrientation.label} (${settings.printLayout.label})"
                 )
             )
         }
@@ -585,10 +591,12 @@ class BoothViewModel(
                 BoothEvent.LaunchPrint(
                     photoIds = validPairs.map { it.first },
                     photoFiles = validPairs.map { it.second },
+                    paperSize = settings.printPaperSize,
+                    orientation = settings.printOrientation,
                     layout = settings.printLayout,
                     showCutLines = settings.printCutLines,
-                    jobName = "LensaBooth_Batch_${validPairs.size}",
-                    successMessage = "${validPairs.size} foto dikirim ke cetak A4"
+                    jobName = "LensaBooth_${settings.printPaperSize.shortLabel}_Batch_${validPairs.size}",
+                    successMessage = "${validPairs.size} foto dikirim ke cetak ${settings.printPaperSize.shortLabel} ${settings.printOrientation.label}"
                 )
             )
         }
@@ -605,7 +613,9 @@ class BoothViewModel(
                 photoFiles = event.photoFiles,
                 layout = event.layout,
                 showCutLines = event.showCutLines,
-                jobName = event.jobName
+                jobName = event.jobName,
+                paperSize = event.paperSize,
+                orientation = event.orientation
             )
             result.onSuccess {
                 event.photoIds.forEach { repository.markPhotoPrinted(it) }

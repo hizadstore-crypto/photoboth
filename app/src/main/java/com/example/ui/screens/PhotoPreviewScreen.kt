@@ -63,6 +63,13 @@ import com.example.ui.theme.StudioTeal
 import kotlinx.coroutines.delay
 import java.io.File
 
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.runtime.mutableStateOf
+import com.example.data.model.PrintLayout
+import com.example.data.model.PrintOrientation
+import com.example.data.model.PrintPaperSize
+import com.example.ui.components.PrintOptionsDialog
+
 @Composable
 fun PhotoPreviewScreen(
     photo: BoothPhotoEntity?,
@@ -71,7 +78,8 @@ fun PhotoPreviewScreen(
     onApplyTheme: (BoothPhotoEntity, BoothThemeEntity) -> Unit,
     onRetake: (Long) -> Unit,
     onContinue: (BoothPhotoEntity) -> Unit,
-    onPrint: (BoothPhotoEntity) -> Unit
+    onPrint: (BoothPhotoEntity) -> Unit,
+    onUpdatePrintConfig: (PrintPaperSize, PrintOrientation, PrintLayout) -> Unit
 ) {
     if (photo == null) {
         Box(
@@ -103,6 +111,7 @@ fun PhotoPreviewScreen(
     }
 
     val currentFilter = runCatching { PhotoFilter.valueOf(photo.filterName) }.getOrDefault(PhotoFilter.NONE)
+    var showPrintOptions by remember { mutableStateOf(false) }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -138,6 +147,7 @@ fun PhotoPreviewScreen(
                     onApplyTheme = { onApplyTheme(photo, it) },
                     onRetake = { onRetake(photo.id) },
                     onPrint = { onPrint(photo) },
+                    onOpenPrintOptions = { showPrintOptions = true },
                     onContinue = { onContinue(photo) }
                 )
             }
@@ -165,10 +175,29 @@ fun PhotoPreviewScreen(
                     onApplyTheme = { onApplyTheme(photo, it) },
                     onRetake = { onRetake(photo.id) },
                     onPrint = { onPrint(photo) },
+                    onOpenPrintOptions = { showPrintOptions = true },
                     onContinue = { onContinue(photo) }
                 )
             }
         }
+    }
+
+    if (showPrintOptions) {
+        PrintOptionsDialog(
+            initialPaperSize = uiState.settings.printPaperSize,
+            initialOrientation = uiState.settings.printOrientation,
+            initialLayout = uiState.settings.printLayout,
+            onDismiss = { showPrintOptions = false },
+            onSave = { size, orient, layout ->
+                onUpdatePrintConfig(size, orient, layout)
+                showPrintOptions = false
+            },
+            onSaveAndPrint = { size, orient, layout ->
+                onUpdatePrintConfig(size, orient, layout)
+                showPrintOptions = false
+                onPrint(photo)
+            }
+        )
     }
 }
 
@@ -238,6 +267,7 @@ private fun PreviewActionsSidebar(
     onApplyTheme: (BoothThemeEntity) -> Unit,
     onRetake: () -> Unit,
     onPrint: () -> Unit,
+    onOpenPrintOptions: () -> Unit,
     onContinue: () -> Unit
 ) {
     Surface(
@@ -372,8 +402,25 @@ private fun PreviewActionsSidebar(
                 ) {
                     Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Cetak A4")
+                    Text("Cetak ${uiState.settings.printPaperSize.shortLabel}")
                 }
+            }
+
+            OutlinedButton(
+                onClick = onOpenPrintOptions,
+                enabled = !uiState.isProcessingPhoto,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("preview_print_options_button"),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Format Cetak: ${uiState.settings.printPaperSize.shortLabel} • ${uiState.settings.printOrientation.label} • ${uiState.settings.printLayout.photosPerSheet} Foto",
+                    maxLines = 1
+                )
             }
         }
     }

@@ -67,6 +67,8 @@ import androidx.documentfile.provider.DocumentFile
 import com.example.data.local.BoothSettings
 import com.example.data.model.CameraSource
 import com.example.data.model.PrintLayout
+import com.example.data.model.PrintOrientation
+import com.example.data.model.PrintPaperSize
 import com.example.ui.BoothUiState
 import com.example.ui.theme.EditorialGold
 import com.example.ui.theme.EditorialGoldDeep
@@ -502,9 +504,9 @@ fun SettingsScreen(
             }
         }
 
-        // 3. Printing Settings for A4
+        // 3. Printing Settings for A6 / A5 / A4
         SettingsSectionCard(
-            title = "Cetak Printer & Layout A4",
+            title = "Cetak Printer (A6 / A5 / A4)",
             icon = Icons.Default.Print
         ) {
             SettingsSwitchRow(
@@ -514,7 +516,39 @@ fun SettingsScreen(
                 onCheckedChange = { v -> onUpdateSettings { it.copy(autoPrintEnabled = v) } }
             )
 
-            Text("Layout Cetak Kertas A4", style = MaterialTheme.typography.labelLarge)
+            Text("Ukuran Kertas Cetak (Default A6)", style = MaterialTheme.typography.labelLarge)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PrintPaperSize.entries.forEach { size ->
+                    FilterChip(
+                        selected = settings.printPaperSize == size,
+                        onClick = { onUpdateSettings { it.copy(printPaperSize = size) } },
+                        label = { Text(size.label) }
+                    )
+                }
+            }
+
+            Text("Orientasi Cetak (Default Portrait)", style = MaterialTheme.typography.labelLarge)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PrintOrientation.entries.forEach { orientation ->
+                    FilterChip(
+                        selected = settings.printOrientation == orientation,
+                        onClick = { onUpdateSettings { it.copy(printOrientation = orientation) } },
+                        label = { Text(orientation.label) }
+                    )
+                }
+            }
+
+            Text("Layout Foto per Lembar", style = MaterialTheme.typography.labelLarge)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -532,7 +566,7 @@ fun SettingsScreen(
 
             SettingsSwitchRow(
                 title = "Tampilkan Garis Potong (Cut Lines)",
-                subtitle = "Garis putus-putus pembantu untuk layout 2 atau 4 foto per lembar A4",
+                subtitle = "Garis putus-putus pembantu untuk layout 2 atau 4 foto per lembar",
                 checked = settings.printCutLines,
                 onCheckedChange = { v -> onUpdateSettings { it.copy(printCutLines = v) } }
             )

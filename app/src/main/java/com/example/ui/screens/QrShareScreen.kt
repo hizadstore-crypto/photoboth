@@ -75,11 +75,19 @@ import kotlinx.coroutines.delay
 import java.io.File
 import java.util.concurrent.TimeUnit
 
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.runtime.mutableStateOf
+import com.example.data.model.PrintLayout
+import com.example.data.model.PrintOrientation
+import com.example.data.model.PrintPaperSize
+import com.example.ui.components.PrintOptionsDialog
+
 @Composable
 fun QrShareScreen(
     photo: BoothPhotoEntity?,
     uiState: BoothUiState,
     onPrint: (BoothPhotoEntity) -> Unit,
+    onUpdatePrintConfig: (PrintPaperSize, PrintOrientation, PrintLayout) -> Unit,
     onRetryUpload: (Long) -> Unit,
     onRequestDriveLogin: () -> Unit,
     onDoneNextPhoto: () -> Unit
@@ -127,6 +135,8 @@ fun QrShareScreen(
         }
     }
 
+    var showPrintOptions by remember { mutableStateOf(false) }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -158,6 +168,7 @@ fun QrShareScreen(
                     remainingSec = remainingSec,
                     autoReturnSec = autoReturnSec,
                     onPrint = { onPrint(photo) },
+                    onOpenPrintOptions = { showPrintOptions = true },
                     onRetryUpload = { onRetryUpload(photo.id) },
                     onRequestDriveLogin = onRequestDriveLogin,
                     onDoneNextPhoto = onDoneNextPhoto
@@ -180,6 +191,7 @@ fun QrShareScreen(
                     remainingSec = remainingSec,
                     autoReturnSec = autoReturnSec,
                     onPrint = { onPrint(photo) },
+                    onOpenPrintOptions = { showPrintOptions = true },
                     onRetryUpload = { onRetryUpload(photo.id) },
                     onRequestDriveLogin = onRequestDriveLogin,
                     onDoneNextPhoto = onDoneNextPhoto
@@ -192,6 +204,24 @@ fun QrShareScreen(
                 )
             }
         }
+    }
+
+    if (showPrintOptions) {
+        PrintOptionsDialog(
+            initialPaperSize = uiState.settings.printPaperSize,
+            initialOrientation = uiState.settings.printOrientation,
+            initialLayout = uiState.settings.printLayout,
+            onDismiss = { showPrintOptions = false },
+            onSave = { size, orient, layout ->
+                onUpdatePrintConfig(size, orient, layout)
+                showPrintOptions = false
+            },
+            onSaveAndPrint = { size, orient, layout ->
+                onUpdatePrintConfig(size, orient, layout)
+                showPrintOptions = false
+                onPrint(photo)
+            }
+        )
     }
 }
 
@@ -237,6 +267,7 @@ private fun QrAndActionsPanel(
     remainingSec: Int,
     autoReturnSec: Int,
     onPrint: () -> Unit,
+    onOpenPrintOptions: () -> Unit,
     onRetryUpload: () -> Unit,
     onRequestDriveLogin: () -> Unit,
     onDoneNextPhoto: () -> Unit
@@ -471,7 +502,7 @@ private fun QrAndActionsPanel(
                 ) {
                     Icon(Icons.Default.Print, contentDescription = null)
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Cetak A4")
+                    Text("Cetak ${uiState.settings.printPaperSize.shortLabel}")
                 }
 
                 OutlinedButton(
@@ -485,6 +516,21 @@ private fun QrAndActionsPanel(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(if (photo.driveShareUrl != null) "Bagikan Tautan" else "Bagikan Foto")
                 }
+            }
+
+            OutlinedButton(
+                onClick = onOpenPrintOptions,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("qr_print_options_button")
+            ) {
+                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Kertas: ${uiState.settings.printPaperSize.shortLabel} • ${uiState.settings.printOrientation.label} • ${uiState.settings.printLayout.photosPerSheet} Foto",
+                    maxLines = 1
+                )
             }
 
             // Primary Next Photo / Send Later Button

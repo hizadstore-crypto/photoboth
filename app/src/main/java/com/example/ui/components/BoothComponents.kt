@@ -61,7 +61,11 @@ import androidx.core.graphics.toColorInt
 import com.example.data.local.BoothThemeEntity
 import com.example.data.model.FrameStylePreset
 import com.example.data.model.PhotoStatus
+import com.example.data.model.PrintLayout
+import com.example.data.model.PrintOrientation
+import com.example.data.model.PrintPaperSize
 import com.example.ui.theme.EditorialGold
+import com.example.ui.theme.EditorialGoldDeep
 import com.example.ui.theme.StatusAmber
 import com.example.ui.theme.StatusCrimson
 import com.example.ui.theme.StatusEmerald
@@ -336,9 +340,9 @@ fun ThemePreviewMiniCard(
                 overflow = TextOverflow.Ellipsis
             )
             val subInfo = if (poseCount > 1) {
-                "${theme.category} • $poseCount Pose"
+                "${theme.orientationLabel} • $poseCount Pose"
             } else {
-                "${theme.category} • ${theme.aspectRatioEnum.label.substringBefore(" ")}"
+                "${theme.orientationLabel} • ${theme.aspectRatioEnum.label.substringBefore(" ")}"
             }
             Text(
                 text = subInfo,
@@ -515,6 +519,185 @@ fun PinPadDialog(
                         )
                     ) {
                         Text("Buka")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PrintOptionsDialog(
+    initialPaperSize: PrintPaperSize,
+    initialOrientation: PrintOrientation,
+    initialLayout: PrintLayout,
+    onDismiss: () -> Unit,
+    onSave: (PrintPaperSize, PrintOrientation, PrintLayout) -> Unit,
+    onSaveAndPrint: (PrintPaperSize, PrintOrientation, PrintLayout) -> Unit
+) {
+    var paperSize by remember(initialPaperSize) { mutableStateOf(initialPaperSize) }
+    var orientation by remember(initialOrientation) { mutableStateOf(initialOrientation) }
+    var layout by remember(initialLayout) { mutableStateOf(initialLayout) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Text(
+                    text = "Format Kertas Cetak",
+                    style = MaterialTheme.typography.headlineSmall
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Ukuran Kertas",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PrintPaperSize.entries.forEach { size ->
+                            val selected = paperSize == size
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { paperSize = size }
+                                    .testTag("print_size_${size.name}"),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) EditorialGold.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) EditorialGold else MaterialTheme.colorScheme.outlineVariant
+                                )
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = size.shortLabel,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) EditorialGold else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Orientasi Kertas",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PrintOrientation.entries.forEach { dir ->
+                            val selected = orientation == dir
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { orientation = dir }
+                                    .testTag("print_orient_${dir.name}"),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) EditorialGold.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) EditorialGold else MaterialTheme.colorScheme.outlineVariant
+                                )
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = dir.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (selected) EditorialGold else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Foto Per Lembar",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PrintLayout.entries.forEach { l ->
+                            val selected = layout == l
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { layout = l }
+                                    .testTag("print_layout_${l.name}"),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) EditorialGold.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) EditorialGold else MaterialTheme.colorScheme.outlineVariant
+                                )
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = "${l.photosPerSheet} Foto",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (selected) EditorialGold else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onSave(paperSize, orientation, layout) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("print_dialog_save_button")
+                    ) {
+                        Text("Simpan")
+                    }
+                    Button(
+                        onClick = { onSaveAndPrint(paperSize, orientation, layout) },
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .height(48.dp)
+                            .testTag("print_dialog_print_button"),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = EditorialGold,
+                            contentColor = EditorialGoldDeep
+                        )
+                    ) {
+                        Text("Cetak ${paperSize.shortLabel}")
                     }
                 }
             }

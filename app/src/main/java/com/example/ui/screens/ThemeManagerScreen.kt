@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
@@ -69,10 +70,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.data.local.BoothThemeEntity
 import com.example.data.local.TemplateSlot
 import com.example.data.model.AspectRatioPreset
 import com.example.data.model.LogoPosition
 import com.example.data.model.PhotoFilter
+import com.example.data.model.ThemeOrientationFilter
 import com.example.engine.ManualSlotGridPreset
 import com.example.engine.PngSlotDetectionResult
 import com.example.engine.PngSlotDetector
@@ -105,6 +108,11 @@ fun ThemeManagerScreen(
     onDeleteCustomTheme: (String) -> Unit
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
+    var orientationFilter by remember { mutableStateOf(ThemeOrientationFilter.ALL) }
+
+    val landscapeThemes = remember(uiState.themes) { uiState.themes.filter { it.isLandscapeTheme } }
+    val portraitThemes = remember(uiState.themes) { uiState.themes.filter { it.isPortraitTheme } }
+    val squareThemes = remember(uiState.themes) { uiState.themes.filter { it.isSquareTheme } }
 
     val schoolLogoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -186,6 +194,28 @@ fun ThemeManagerScreen(
             }
         }
 
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ThemeOrientationFilter.entries.forEach { filterOption ->
+                val count = when (filterOption) {
+                    ThemeOrientationFilter.ALL -> uiState.themes.size
+                    ThemeOrientationFilter.LANDSCAPE -> landscapeThemes.size
+                    ThemeOrientationFilter.PORTRAIT -> portraitThemes.size
+                    ThemeOrientationFilter.SQUARE -> squareThemes.size
+                }
+                FilterChip(
+                    selected = orientationFilter == filterOption,
+                    onClick = { orientationFilter = filterOption },
+                    label = { Text("${filterOption.label} ($count)") },
+                    modifier = Modifier.testTag("themes_filter_${filterOption.name.lowercase()}")
+                )
+            }
+        }
+
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 175.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -193,26 +223,85 @@ fun ThemeManagerScreen(
             contentPadding = PaddingValues(bottom = 24.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            items(uiState.themes, key = { it.id }) { theme ->
-                Column(horizontalAlignment = Alignment.End) {
-                    ThemePreviewMiniCard(
-                        theme = theme,
-                        isSelected = theme.id == uiState.activeTheme?.id,
-                        onClick = { onSelectTheme(theme.id) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (theme.isCustom) {
-                        IconButton(
-                            onClick = { onDeleteCustomTheme(theme.id) },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Delete,
-                                contentDescription = "Hapus tema kustom",
-                                tint = StatusCrimson,
-                                modifier = Modifier.size(18.dp)
+            when (orientationFilter) {
+                ThemeOrientationFilter.ALL -> {
+                    if (landscapeThemes.isNotEmpty()) {
+                        item(key = "header_landscape", span = { GridItemSpan(maxLineSpan) }) {
+                            ThemeGroupHeader(
+                                title = "Tema Landscape",
+                                count = landscapeThemes.size
                             )
                         }
+                        items(landscapeThemes, key = { it.id }) { theme ->
+                            ThemeGridItem(
+                                theme = theme,
+                                isSelected = theme.id == uiState.activeTheme?.id,
+                                onSelectTheme = onSelectTheme,
+                                onDeleteCustomTheme = onDeleteCustomTheme
+                            )
+                        }
+                    }
+                    if (portraitThemes.isNotEmpty()) {
+                        item(key = "header_portrait", span = { GridItemSpan(maxLineSpan) }) {
+                            ThemeGroupHeader(
+                                title = "Tema Portrait",
+                                count = portraitThemes.size
+                            )
+                        }
+                        items(portraitThemes, key = { it.id }) { theme ->
+                            ThemeGridItem(
+                                theme = theme,
+                                isSelected = theme.id == uiState.activeTheme?.id,
+                                onSelectTheme = onSelectTheme,
+                                onDeleteCustomTheme = onDeleteCustomTheme
+                            )
+                        }
+                    }
+                    if (squareThemes.isNotEmpty()) {
+                        item(key = "header_square", span = { GridItemSpan(maxLineSpan) }) {
+                            ThemeGroupHeader(
+                                title = "Tema Persegi 1:1",
+                                count = squareThemes.size
+                            )
+                        }
+                        items(squareThemes, key = { it.id }) { theme ->
+                            ThemeGridItem(
+                                theme = theme,
+                                isSelected = theme.id == uiState.activeTheme?.id,
+                                onSelectTheme = onSelectTheme,
+                                onDeleteCustomTheme = onDeleteCustomTheme
+                            )
+                        }
+                    }
+                }
+                ThemeOrientationFilter.LANDSCAPE -> {
+                    items(landscapeThemes, key = { it.id }) { theme ->
+                        ThemeGridItem(
+                            theme = theme,
+                            isSelected = theme.id == uiState.activeTheme?.id,
+                            onSelectTheme = onSelectTheme,
+                            onDeleteCustomTheme = onDeleteCustomTheme
+                        )
+                    }
+                }
+                ThemeOrientationFilter.PORTRAIT -> {
+                    items(portraitThemes, key = { it.id }) { theme ->
+                        ThemeGridItem(
+                            theme = theme,
+                            isSelected = theme.id == uiState.activeTheme?.id,
+                            onSelectTheme = onSelectTheme,
+                            onDeleteCustomTheme = onDeleteCustomTheme
+                        )
+                    }
+                }
+                ThemeOrientationFilter.SQUARE -> {
+                    items(squareThemes, key = { it.id }) { theme ->
+                        ThemeGridItem(
+                            theme = theme,
+                            isSelected = theme.id == uiState.activeTheme?.id,
+                            onSelectTheme = onSelectTheme,
+                            onDeleteCustomTheme = onDeleteCustomTheme
+                        )
                     }
                 }
             }
@@ -240,6 +329,62 @@ fun ThemeManagerScreen(
                 )
             }
         )
+    }
+}
+
+@Composable
+private fun ThemeGroupHeader(
+    title: String,
+    count: Int
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            color = EditorialGold
+        )
+        Text(
+            text = "$count tema",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun ThemeGridItem(
+    theme: BoothThemeEntity,
+    isSelected: Boolean,
+    onSelectTheme: (String) -> Unit,
+    onDeleteCustomTheme: (String) -> Unit
+) {
+    Column(horizontalAlignment = Alignment.End) {
+        ThemePreviewMiniCard(
+            theme = theme,
+            isSelected = isSelected,
+            onClick = { onSelectTheme(theme.id) },
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (theme.isCustom) {
+            IconButton(
+                onClick = { onDeleteCustomTheme(theme.id) },
+                modifier = Modifier.size(48.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = "Hapus tema kustom",
+                    tint = StatusCrimson,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
     }
 }
 
@@ -299,10 +444,10 @@ private fun CreateCustomThemeDialog(
         if (res.imageWidth > 0 && res.imageHeight > 0) {
             val ratio = res.imageWidth.toFloat() / res.imageHeight.toFloat()
             aspectRatio = when {
-                ratio < 0.72f -> AspectRatioPreset.RATIO_2_3
-                ratio < 0.92f -> AspectRatioPreset.RATIO_4_5
-                ratio <= 1.15f -> AspectRatioPreset.RATIO_1_1
-                else -> AspectRatioPreset.RATIO_3_2
+                ratio > 1.05f -> AspectRatioPreset.RATIO_3_2
+                ratio >= 0.95f -> AspectRatioPreset.RATIO_1_1
+                ratio < 0.78f -> AspectRatioPreset.RATIO_2_3
+                else -> AspectRatioPreset.RATIO_4_5
             }
         }
     }
@@ -536,7 +681,7 @@ private fun CreateCustomThemeDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Text("Rasio Output Foto", style = MaterialTheme.typography.labelLarge)
+                Text("Rasio & Orientasi Output Foto", style = MaterialTheme.typography.labelLarge)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -547,7 +692,7 @@ private fun CreateCustomThemeDialog(
                         FilterChip(
                             selected = aspectRatio == preset,
                             onClick = { aspectRatio = preset },
-                            label = { Text(preset.label.substringBefore(" ")) }
+                            label = { Text("${preset.label.substringBefore(" ")} (${preset.orientationLabel})") }
                         )
                     }
                 }

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.OperationMode
+import com.example.data.model.ThemeOrientationFilter
 import com.example.ui.BoothUiState
 import com.example.ui.components.ThemePreviewMiniCard
 import com.example.ui.theme.EditorialGold
@@ -86,6 +88,16 @@ fun HomeSessionScreen(
     }
     LaunchedEffect(uiState.activeSession?.id) {
         uiState.activeSession?.eventName?.let { sessionNameInput = it }
+    }
+
+    var themeOrientationFilter by remember { mutableStateOf(ThemeOrientationFilter.ALL) }
+    val filteredHomeThemes = remember(uiState.themes, themeOrientationFilter) {
+        when (themeOrientationFilter) {
+            ThemeOrientationFilter.ALL -> uiState.themes
+            ThemeOrientationFilter.LANDSCAPE -> uiState.themes.filter { it.isLandscapeTheme }
+            ThemeOrientationFilter.PORTRAIT -> uiState.themes.filter { it.isPortraitTheme }
+            ThemeOrientationFilter.SQUARE -> uiState.themes.filter { it.isSquareTheme }
+        }
     }
 
     val scrollState = rememberScrollState()
@@ -281,7 +293,7 @@ fun HomeSessionScreen(
                             Text(
                                 text = uiState.activeTheme?.let {
                                     val poseInfo = if (it.requiredPoseCount > 1) " • ${it.requiredPoseCount} Pose" else ""
-                                    "${it.name}$poseInfo"
+                                    "${it.name} • ${it.orientationLabel}$poseInfo"
                                 } ?: "Pilih bingkai tema",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = EditorialGold,
@@ -304,11 +316,33 @@ fun HomeSessionScreen(
                         }
                     }
 
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ThemeOrientationFilter.entries.forEach { filterOption ->
+                            val count = when (filterOption) {
+                                ThemeOrientationFilter.ALL -> uiState.themes.size
+                                ThemeOrientationFilter.LANDSCAPE -> uiState.themes.count { it.isLandscapeTheme }
+                                ThemeOrientationFilter.PORTRAIT -> uiState.themes.count { it.isPortraitTheme }
+                                ThemeOrientationFilter.SQUARE -> uiState.themes.count { it.isSquareTheme }
+                            }
+                            FilterChip(
+                                selected = themeOrientationFilter == filterOption,
+                                onClick = { themeOrientationFilter = filterOption },
+                                label = { Text("${filterOption.label} ($count)") },
+                                modifier = Modifier.testTag("home_theme_filter_${filterOption.name.lowercase()}")
+                            )
+                        }
+                    }
+
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         contentPadding = PaddingValues(vertical = 2.dp)
                     ) {
-                        items(uiState.themes, key = { it.id }) { theme ->
+                        items(filteredHomeThemes, key = { it.id }) { theme ->
                             ThemePreviewMiniCard(
                                 theme = theme,
                                 isSelected = theme.id == uiState.activeTheme?.id,

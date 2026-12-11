@@ -42,7 +42,30 @@ enum class AspectRatioPreset(
     RATIO_3_2("3:2 Lanskap", 1800, 1200),
     RATIO_4_5("4:5 Potret", 1200, 1500),
     RATIO_1_1("1:1 Persegi", 1440, 1440),
-    RATIO_2_3("2:3 Strip / 4R", 1200, 1800)
+    RATIO_2_3("2:3 Strip / 4R", 1200, 1800);
+
+    val isLandscape: Boolean
+        get() = outputWidth > outputHeight
+
+    val isPortrait: Boolean
+        get() = outputHeight > outputWidth
+
+    val isSquare: Boolean
+        get() = outputWidth == outputHeight
+
+    val orientationLabel: String
+        get() = when {
+            isLandscape -> "Landscape"
+            isPortrait -> "Portrait"
+            else -> "Persegi 1:1"
+        }
+}
+
+enum class ThemeOrientationFilter(val label: String) {
+    ALL("Semua"),
+    LANDSCAPE("Landscape"),
+    PORTRAIT("Portrait"),
+    SQUARE("Persegi")
 }
 
 enum class PhotoFilter(val label: String) {
@@ -52,10 +75,21 @@ enum class PhotoFilter(val label: String) {
     BRIGHT("Cerah")
 }
 
+enum class PrintPaperSize(val label: String, val shortLabel: String) {
+    A6("A6 (105×148 mm)", "A6"),
+    A5("A5 (148×210 mm)", "A5"),
+    A4("A4 (210×297 mm)", "A4")
+}
+
+enum class PrintOrientation(val label: String) {
+    PORTRAIT("Portrait"),
+    LANDSCAPE("Landscape")
+}
+
 enum class PrintLayout(val label: String, val photosPerSheet: Int) {
-    ONE_PER_PAGE("1 Foto / A4", 1),
-    TWO_PER_PAGE("2 Foto / A4", 2),
-    FOUR_PER_PAGE("4 Foto / A4", 4)
+    ONE_PER_PAGE("1 Foto / Lembar", 1),
+    TWO_PER_PAGE("2 Foto / Lembar", 2),
+    FOUR_PER_PAGE("4 Foto / Lembar", 4)
 }
 
 enum class LogoPosition(val label: String) {

@@ -316,6 +316,7 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
                                 onImportPhotoUri = viewModel::importPhotoFromPicker,
                                 onToggleFrontCamera = viewModel::toggleFrontCamera,
                                 onSelectFilter = viewModel::setSelectedFilter,
+                                onSelectTheme = viewModel::selectTheme,
                                 onToggleRemoteShutter = viewModel::toggleRemoteShutter,
                                 onToggleBluetoothShutter = { enabled ->
                                     viewModel.updateSettings { it.copy(bluetoothVolumeShutterEnabled = enabled) }
@@ -354,7 +355,16 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
                                     navController.popBackStack()
                                 },
                                 onContinue = viewModel::confirmPhotoAndUpload,
-                                onPrint = viewModel::printSinglePhoto
+                                onPrint = viewModel::printSinglePhoto,
+                                onUpdatePrintConfig = { paperSize, orientation, layout ->
+                                    viewModel.updateSettings {
+                                        it.copy(
+                                            printPaperSize = paperSize,
+                                            printOrientation = orientation,
+                                            printLayout = layout
+                                        )
+                                    }
+                                }
                             )
                         }
 
@@ -368,6 +378,15 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
                                 photo = photo,
                                 uiState = uiState,
                                 onPrint = viewModel::printSinglePhoto,
+                                onUpdatePrintConfig = { paperSize, orientation, layout ->
+                                    viewModel.updateSettings {
+                                        it.copy(
+                                            printPaperSize = paperSize,
+                                            printOrientation = orientation,
+                                            printLayout = layout
+                                        )
+                                    }
+                                },
                                 onRetryUpload = viewModel::retrySinglePhotoUpload,
                                 onRequestDriveLogin = { viewModel.requestDriveSignIn(activity) },
                                 onDoneNextPhoto = {
@@ -388,6 +407,15 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
                                 onOpenSlideshow = { navController.navigate(BoothRoutes.SLIDESHOW) },
                                 onPrintPhoto = viewModel::printSinglePhoto,
                                 onPrintLatestBatch = viewModel::printBatchPhotos,
+                                onUpdatePrintConfig = { paperSize, orientation, layout ->
+                                    viewModel.updateSettings {
+                                        it.copy(
+                                            printPaperSize = paperSize,
+                                            printOrientation = orientation,
+                                            printLayout = layout
+                                        )
+                                    }
+                                },
                                 onRetrySingle = viewModel::retrySinglePhotoUpload,
                                 onRetryAllFailed = viewModel::retryAllFailedUploads,
                                 onDeletePhoto = viewModel::deletePhoto

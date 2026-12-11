@@ -67,6 +67,12 @@ import com.example.ui.theme.EditorialGoldDeep
 import com.example.ui.theme.StatusCrimson
 import java.io.File
 
+import androidx.compose.material.icons.filled.Tune
+import com.example.data.model.PrintLayout
+import com.example.data.model.PrintOrientation
+import com.example.data.model.PrintPaperSize
+import com.example.ui.components.PrintOptionsDialog
+
 private enum class GalleryFilter(val label: String) {
     ALL("Semua"),
     UPLOADED("Selesai"),
@@ -81,12 +87,14 @@ fun SessionGalleryScreen(
     onOpenSlideshow: () -> Unit,
     onPrintPhoto: (BoothPhotoEntity) -> Unit,
     onPrintLatestBatch: (List<BoothPhotoEntity>) -> Unit,
+    onUpdatePrintConfig: (PrintPaperSize, PrintOrientation, PrintLayout) -> Unit,
     onRetrySingle: (Long) -> Unit,
     onRetryAllFailed: () -> Unit,
     onDeletePhoto: (Long) -> Unit
 ) {
     var selectedFilter by remember { mutableStateOf(GalleryFilter.ALL) }
     var inspectingPhoto by remember { mutableStateOf<BoothPhotoEntity?>(null) }
+    var showPrintOptions by remember { mutableStateOf(false) }
 
     val filteredPhotos = remember(uiState.sessionPhotos, selectedFilter) {
         when (selectedFilter) {
@@ -183,7 +191,25 @@ fun SessionGalleryScreen(
                     ) {
                         Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Cetak ${uiState.settings.printLayout.photosPerSheet} Terbaru")
+                        Text("Cetak ${uiState.settings.printPaperSize.shortLabel} (${uiState.settings.printLayout.photosPerSheet})")
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        IconButton(
+                            onClick = { showPrintOptions = true },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("gallery_print_options_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = "Format Cetak",
+                                tint = EditorialGold
+                            )
+                        }
                     }
                 }
             }
@@ -360,7 +386,7 @@ fun SessionGalleryScreen(
                         ) {
                             Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Cetak")
+                            Text("Cetak ${uiState.settings.printPaperSize.shortLabel}")
                         }
                     }
                     if (photo.photoStatus == PhotoStatus.FAILED || photo.photoStatus == PhotoStatus.PROCESSED) {
@@ -393,6 +419,26 @@ fun SessionGalleryScreen(
                     Icon(Icons.Default.Delete, contentDescription = null, tint = StatusCrimson, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Hapus", color = StatusCrimson)
+                }
+            }
+        )
+    }
+
+    if (showPrintOptions) {
+        PrintOptionsDialog(
+            initialPaperSize = uiState.settings.printPaperSize,
+            initialOrientation = uiState.settings.printOrientation,
+            initialLayout = uiState.settings.printLayout,
+            onDismiss = { showPrintOptions = false },
+            onSave = { size, orient, layout ->
+                onUpdatePrintConfig(size, orient, layout)
+                showPrintOptions = false
+            },
+            onSaveAndPrint = { size, orient, layout ->
+                onUpdatePrintConfig(size, orient, layout)
+                showPrintOptions = false
+                if (uiState.sessionPhotos.isNotEmpty()) {
+                    onPrintLatestBatch(uiState.sessionPhotos.take(layout.photosPerSheet))
                 }
             }
         )

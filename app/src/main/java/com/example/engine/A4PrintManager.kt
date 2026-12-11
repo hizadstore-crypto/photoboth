@@ -21,13 +21,16 @@ import android.print.PrintDocumentInfo
 import android.print.PrintManager
 import android.print.pdf.PrintedPdfDocument
 import com.example.data.model.PrintLayout
+import com.example.data.model.PrintOrientation
+import com.example.data.model.PrintPaperSize
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.min
 
 /**
- * Android Print Framework integration tuned for Epson L5290 on ISO A4 sheets.
- * Supports 1, 2, or 4 photos per A4 sheet with optional dashed cut lines (garis potong).
+ * Android Print Framework integration tuned for Epson/photo printers on ISO A6, A5, and A4 sheets
+ * in Portrait or Landscape orientation (default A6 Portrait).
+ * Supports 1, 2, or 4 photos per sheet with optional dashed cut lines (garis potong).
  */
 class A4PrintManager(private val appContext: Context) {
 
@@ -40,7 +43,9 @@ class A4PrintManager(private val appContext: Context) {
         photoFiles: List<File>,
         layout: PrintLayout,
         showCutLines: Boolean,
-        jobName: String = "LensaBooth_A4"
+        jobName: String = "LensaBooth_Print",
+        paperSize: PrintPaperSize = PrintPaperSize.A6,
+        orientation: PrintOrientation = PrintOrientation.PORTRAIT
     ): Result<Unit> {
         val validFiles = photoFiles.filter { it.exists() }
         if (validFiles.isEmpty()) {
@@ -50,15 +55,24 @@ class A4PrintManager(private val appContext: Context) {
             ?: return Result.failure(IllegalStateException("Layanan cetak Android tidak tersedia di perangkat ini."))
 
         return runCatching {
-            val adapter = A4PhotoPrintAdapter(
+            val adapter = PhotoSheetPrintAdapter(
                 context = activity,
                 photoFiles = validFiles,
                 layout = layout,
                 showCutLines = showCutLines,
                 documentName = "$jobName.pdf"
             )
+            val baseMedia = when (paperSize) {
+                PrintPaperSize.A6 -> PrintAttributes.MediaSize.ISO_A6
+                PrintPaperSize.A5 -> PrintAttributes.MediaSize.ISO_A5
+                PrintPaperSize.A4 -> PrintAttributes.MediaSize.ISO_A4
+            }
+            val configuredMedia = when (orientation) {
+                PrintOrientation.PORTRAIT -> baseMedia.asPortrait()
+                PrintOrientation.LANDSCAPE -> baseMedia.asLandscape()
+            }
             val attrs = PrintAttributes.Builder()
-                .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                .setMediaSize(configuredMedia)
                 .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
                 .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
                 .build()
@@ -66,7 +80,7 @@ class A4PrintManager(private val appContext: Context) {
         }
     }
 
-    private class A4PhotoPrintAdapter(
+    private class PhotoSheetPrintAdapter(
         private val context: Context,
         private val photoFiles: List<File>,
         private val layout: PrintLayout,
@@ -123,12 +137,12 @@ class A4PrintManager(private val appContext: Context) {
                     val startIdx = pageIndex * perSheet
                     val endIdx = min(startIdx + perSheet, photoFiles.size)
                     val pageFiles = if (photoFiles.size == 1 && perSheet > 1) {
-                        // Repeat single selected photo across all slots when printing 2-up or 4-up from preview/QR
+                        // Repeat single selected photo across all slots when printing 2-up or 4-up
                         List(perSheet) { photoFiles.first() }
                     } else {
                         photoFiles.subList(startIdx, endIdx)
                     }
-                    drawA4Page(page.canvas, pageFiles, layout, showCutLines)
+                    drawSheetPage(page.canvas, pageFiles, layout, showCutLines)
                     doc.finishPage(page)
                 }
 
@@ -137,14 +151,14 @@ class A4PrintManager(private val appContext: Context) {
                 }
                 callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
             } catch (e: Exception) {
-                callback.onWriteFailed(e.message ?: "Gagal menulis dokumen cetak A4.")
+                callback.onWriteFailed(e.message ?: "Gagal menulis dokumen cetak.")
             } finally {
                 doc.close()
                 pdfDocument = null
             }
         }
 
-        private fun drawA4Page(
+        private fun drawSheetPage(
             canvas: Canvas,
             files: List<File>,
             layout: PrintLayout,
@@ -153,7 +167,12 @@ class A4PrintManager(private val appContext: Context) {
             canvas.drawColor(Color.WHITE)
             val pageW = canvas.width.toFloat()
             val pageH = canvas.height.toFloat()
-            val margin = min(pageW, pageH) * 0.04f
+            val isLandscapeSheet = pageW > pageH
+            val margin = if (layout == PrintLayout.ONE_PER_PAGE) {
+                min(pageW, pageH) * 0.025f
+            } else {
+                min(pageW, pageH) * 0.035f
+            }
             val gutter = min(pageW, pageH) * 0.025f
 
             val slots: List<RectF> = when (layout) {
@@ -161,11 +180,19 @@ class A4PrintManager(private val appContext: Context) {
                     RectF(margin, margin, pageW - margin, pageH - margin)
                 )
                 PrintLayout.TWO_PER_PAGE -> {
-                    val slotH = (pageH - margin * 2f - gutter) / 2f
-                    listOf(
-                        RectF(margin, margin, pageW - margin, margin + slotH),
-                        RectF(margin, margin + slotH + gutter, pageW - margin, pageH - margin)
-                    )
+                    if (isLandscapeSheet) {
+                        val slotW = (pageW - margin * 2f - gutter) / 2f
+                        listOf(
+                            RectF(margin, margin, margin + slotW, pageH - margin),
+                            RectF(margin + slotW + gutter, margin, pageW - margin, pageH - margin)
+                        )
+                    } else {
+                        val slotH = (pageH - margin * 2f - gutter) / 2f
+                        listOf(
+                            RectF(margin, margin, pageW - margin, margin + slotH),
+                            RectF(margin, margin + slotH + gutter, pageW - margin, pageH - margin)
+                        )
+                    }
                 }
                 PrintLayout.FOUR_PER_PAGE -> {
                     val slotW = (pageW - margin * 2f - gutter) / 2f
@@ -197,8 +224,13 @@ class A4PrintManager(private val appContext: Context) {
                 }
                 when (layout) {
                     PrintLayout.TWO_PER_PAGE -> {
-                        val midY = pageH / 2f
-                        canvas.drawLine(margin * 0.5f, midY, pageW - margin * 0.5f, midY, cutPaint)
+                        if (isLandscapeSheet) {
+                            val midX = pageW / 2f
+                            canvas.drawLine(midX, margin * 0.5f, midX, pageH - margin * 0.5f, cutPaint)
+                        } else {
+                            val midY = pageH / 2f
+                            canvas.drawLine(margin * 0.5f, midY, pageW - margin * 0.5f, midY, cutPaint)
+                        }
                     }
                     PrintLayout.FOUR_PER_PAGE -> {
                         val midX = pageW / 2f

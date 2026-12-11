@@ -23,6 +23,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,6 +42,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -54,7 +60,11 @@ import androidx.compose.material.icons.filled.Cameraswitch
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Router
@@ -73,6 +83,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -102,18 +113,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.toColorInt
 import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
+import com.example.data.local.BoothThemeEntity
 import com.example.data.model.AspectRatioPreset
 import com.example.data.model.CameraSource
 import com.example.data.model.OperationMode
 import com.example.data.model.PhotoFilter
+import com.example.data.model.ThemeOrientationFilter
 import com.example.ui.BoothUiState
 import com.example.ui.components.PinPadDialog
 import com.example.ui.components.RemoteShutterDialog
 import com.example.ui.components.StatusPill
+import com.example.ui.components.ThemePreviewMiniCard
 import com.example.ui.theme.EditorialGold
 import com.example.ui.theme.EditorialGoldDeep
 import com.example.ui.theme.StatusAmber
@@ -138,6 +154,7 @@ fun BoothCaptureScreen(
     onImportPhotoUri: (Uri) -> Unit,
     onToggleFrontCamera: () -> Unit,
     onSelectFilter: (PhotoFilter) -> Unit,
+    onSelectTheme: (String) -> Unit,
     onToggleRemoteShutter: (Boolean) -> Unit,
     onToggleBluetoothShutter: (Boolean) -> Unit,
     onRegenerateRemoteToken: () -> Unit,
@@ -172,6 +189,9 @@ fun BoothCaptureScreen(
     var showFlash by remember { mutableStateOf(false) }
     var showExitPinDialog by remember { mutableStateOf(false) }
     var showRemoteDialog by remember { mutableStateOf(false) }
+    var showThemeBar by remember { mutableStateOf(true) }
+    var showThemePickerDialog by remember { mutableStateOf(false) }
+    var boothThemeFilter by remember { mutableStateOf(ThemeOrientationFilter.ALL) }
     var cameraError by remember { mutableStateOf<String?>(null) }
     var cameraResetTrigger by remember { mutableIntStateOf(0) }
 
@@ -355,6 +375,7 @@ fun BoothCaptureScreen(
                             onExitToHome()
                         }
                     },
+                    onOpenThemePicker = { showThemePickerDialog = true },
                     onOpenRemoteDialog = { showRemoteDialog = true },
                     onOpenGallery = onOpenGallery
                 )
@@ -371,12 +392,32 @@ fun BoothCaptureScreen(
 
         if (isLandscape) {
             Row(modifier = Modifier.fillMaxSize()) {
-                Box(
+                Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
                 ) {
-                    sharedStageContent(uiState, hasCameraPermission, cameraError, cameraResetTrigger)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        sharedStageContent(uiState, hasCameraPermission, cameraError, cameraResetTrigger)
+                    }
+
+                    if (!isCapturingSequence && uiState.themes.isNotEmpty()) {
+                        BoothThemePickerStrip(
+                            themes = uiState.themes,
+                            activeTheme = uiState.activeTheme,
+                            selectedFilter = boothThemeFilter,
+                            expanded = showThemeBar,
+                            enabled = !uiState.isProcessingPhoto,
+                            onFilterChange = { boothThemeFilter = it },
+                            onToggleExpanded = { showThemeBar = !showThemeBar },
+                            onSelectTheme = onSelectTheme,
+                            onOpenAllThemesDialog = { showThemePickerDialog = true }
+                        )
+                    }
                 }
 
                 BoothControlsPanel(
@@ -403,6 +444,20 @@ fun BoothCaptureScreen(
                         .fillMaxWidth()
                 ) {
                     sharedStageContent(uiState, hasCameraPermission, cameraError, cameraResetTrigger)
+                }
+
+                if (!isCapturingSequence && uiState.themes.isNotEmpty()) {
+                    BoothThemePickerStrip(
+                        themes = uiState.themes,
+                        activeTheme = uiState.activeTheme,
+                        selectedFilter = boothThemeFilter,
+                        expanded = showThemeBar,
+                        enabled = !uiState.isProcessingPhoto,
+                        onFilterChange = { boothThemeFilter = it },
+                        onToggleExpanded = { showThemeBar = !showThemeBar },
+                        onSelectTheme = onSelectTheme,
+                        onOpenAllThemesDialog = { showThemePickerDialog = true }
+                    )
                 }
 
                 BoothControlsPanel(
@@ -626,6 +681,19 @@ fun BoothCaptureScreen(
             onDismiss = { showRemoteDialog = false }
         )
     }
+
+    if (showThemePickerDialog) {
+        BoothThemePickerDialog(
+            themes = uiState.themes,
+            activeThemeId = uiState.activeTheme?.id,
+            initialFilter = boothThemeFilter,
+            onSelectTheme = { themeId ->
+                onSelectTheme(themeId)
+                showThemePickerDialog = false
+            },
+            onDismiss = { showThemePickerDialog = false }
+        )
+    }
 }
 
 private suspend fun captureOneTabletPhoto(
@@ -658,10 +726,12 @@ private suspend fun captureOneTabletPhoto(
 private fun BoothTopHud(
     uiState: BoothUiState,
     onBack: () -> Unit,
+    onOpenThemePicker: () -> Unit,
     onOpenRemoteDialog: () -> Unit,
     onOpenGallery: () -> Unit
 ) {
     val requiredPoses = uiState.activeTheme?.requiredPoseCount ?: 1
+    val orientationLabel = uiState.activeTheme?.orientationLabel.orEmpty()
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -701,20 +771,29 @@ private fun BoothTopHud(
                 }
             }
 
-            // Center: Minimal active theme & pose pill
+            // Center: Clickable active theme, orientation & pose pill
             Surface(
+                onClick = onOpenThemePicker,
                 shape = RoundedCornerShape(999.dp),
-                color = Color.Black.copy(alpha = 0.48f),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                color = Color.Black.copy(alpha = 0.56f),
+                border = BorderStroke(1.dp, EditorialGold.copy(alpha = 0.42f)),
                 modifier = Modifier
                     .weight(1f, fill = false)
                     .padding(horizontal = 10.dp)
+                    .heightIn(min = 48.dp)
+                    .testTag("booth_theme_pill_button")
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    Icon(
+                        imageVector = Icons.Default.Palette,
+                        contentDescription = "Pilih Tema",
+                        tint = EditorialGold,
+                        modifier = Modifier.size(16.dp)
+                    )
                     Text(
                         text = uiState.activeTheme?.name.orEmpty().ifBlank { "LensaBooth" },
                         style = MaterialTheme.typography.labelLarge,
@@ -723,6 +802,14 @@ private fun BoothTopHud(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
+                    if (orientationLabel.isNotBlank()) {
+                        Text(
+                            text = orientationLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
                     if (requiredPoses > 1) {
                         Box(
                             modifier = Modifier
@@ -738,6 +825,12 @@ private fun BoothTopHud(
                             )
                         }
                     }
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.8f),
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
 
@@ -1652,6 +1745,472 @@ private fun ShutterCircleButton(
                 tint = EditorialGoldDeep,
                 modifier = Modifier.size(30.dp)
             )
+        }
+    }
+}
+
+@Composable
+private fun BoothThemePickerStrip(
+    themes: List<BoothThemeEntity>,
+    activeTheme: BoothThemeEntity?,
+    selectedFilter: ThemeOrientationFilter,
+    expanded: Boolean,
+    enabled: Boolean,
+    onFilterChange: (ThemeOrientationFilter) -> Unit,
+    onToggleExpanded: () -> Unit,
+    onSelectTheme: (String) -> Unit,
+    onOpenAllThemesDialog: () -> Unit
+) {
+    val filteredThemes = remember(themes, selectedFilter) {
+        when (selectedFilter) {
+            ThemeOrientationFilter.ALL -> themes
+            ThemeOrientationFilter.LANDSCAPE -> themes.filter { it.isLandscapeTheme }
+            ThemeOrientationFilter.PORTRAIT -> themes.filter { it.isPortraitTheme }
+            ThemeOrientationFilter.SQUARE -> themes.filter { it.isSquareTheme }
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+    ) {
+        if (!expanded) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(enabled = enabled, onClick = onToggleExpanded)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .testTag("booth_theme_strip_toggle"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Palette,
+                        contentDescription = null,
+                        tint = EditorialGold,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Tema: ${activeTheme?.name ?: "Pilih Tema"}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (activeTheme != null) {
+                        Text(
+                            text = "• ${activeTheme.orientationLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EditorialGold
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "Pilih Tema",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = EditorialGold
+                    )
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowUp,
+                        contentDescription = "Tampilkan Daftar Tema",
+                        tint = EditorialGold,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ThemeOrientationFilter.entries.forEach { filterOption ->
+                            val count = when (filterOption) {
+                                ThemeOrientationFilter.ALL -> themes.size
+                                ThemeOrientationFilter.LANDSCAPE -> themes.count { it.isLandscapeTheme }
+                                ThemeOrientationFilter.PORTRAIT -> themes.count { it.isPortraitTheme }
+                                ThemeOrientationFilter.SQUARE -> themes.count { it.isSquareTheme }
+                            }
+                            val isSelected = selectedFilter == filterOption
+                            Surface(
+                                onClick = { onFilterChange(filterOption) },
+                                enabled = enabled,
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (isSelected) {
+                                    EditorialGold.copy(alpha = 0.22f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainer
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) EditorialGold else MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("booth_theme_filter_${filterOption.name.lowercase()}")
+                            ) {
+                                Text(
+                                    text = "${filterOption.label} ($count)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isSelected) EditorialGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onOpenAllThemesDialog,
+                        enabled = enabled,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("booth_theme_grid_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.GridView,
+                            contentDescription = "Lihat Semua Tema",
+                            tint = EditorialGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onToggleExpanded,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("booth_theme_strip_toggle")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Sembunyikan Daftar Tema",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp)
+                ) {
+                    items(filteredThemes, key = { it.id }) { theme ->
+                        BoothInlineThemeCard(
+                            theme = theme,
+                            isSelected = theme.id == activeTheme?.id,
+                            enabled = enabled,
+                            onClick = { onSelectTheme(theme.id) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoothInlineThemeCard(
+    theme: BoothThemeEntity,
+    isSelected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val bgColor = remember(theme.primaryColorHex) {
+        runCatching { Color(theme.primaryColorHex.toColorInt()) }.getOrDefault(Color(0xFF141821))
+    }
+    val accentColor = remember(theme.accentColorHex) {
+        runCatching { Color(theme.accentColorHex.toColorInt()) }.getOrDefault(EditorialGold)
+    }
+    val pngFile = remember(theme.framePngPath) {
+        theme.framePngPath?.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+    }
+
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(12.dp),
+        color = if (isSelected) EditorialGold.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = if (isSelected) EditorialGold else MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = Modifier
+            .heightIn(min = 52.dp)
+            .widthIn(min = 140.dp, max = 186.dp)
+            .testTag("booth_theme_item_${theme.id}")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val thumbW = when {
+                theme.isLandscapeTheme -> 34.dp
+                theme.isPortraitTheme -> 24.dp
+                else -> 28.dp
+            }
+            val thumbH = when {
+                theme.isLandscapeTheme -> 24.dp
+                theme.isPortraitTheme -> 34.dp
+                else -> 28.dp
+            }
+            Box(
+                modifier = Modifier
+                    .size(width = thumbW, height = thumbH)
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(bgColor)
+                    .border(1.dp, accentColor, RoundedCornerShape(5.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (pngFile != null) {
+                    AsyncImage(
+                        model = pngFile,
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize(0.62f)
+                            .border(1.dp, accentColor.copy(alpha = 0.85f), RoundedCornerShape(2.dp))
+                            .background(accentColor.copy(alpha = 0.25f))
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f, fill = false),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = theme.name,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (isSelected) EditorialGold else Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val poseTag = if (theme.requiredPoseCount > 1) " • ${theme.requiredPoseCount} Pose" else ""
+                Text(
+                    text = "${theme.orientationLabel}$poseTag",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoothThemePickerDialog(
+    themes: List<BoothThemeEntity>,
+    activeThemeId: String?,
+    initialFilter: ThemeOrientationFilter,
+    onSelectTheme: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var filter by remember { mutableStateOf(initialFilter) }
+    val landscapeThemes = remember(themes) { themes.filter { it.isLandscapeTheme } }
+    val portraitThemes = remember(themes) { themes.filter { it.isPortraitTheme } }
+    val squareThemes = remember(themes) { themes.filter { it.isSquareTheme } }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 760.dp)
+                .heightIn(max = 640.dp),
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Pilih Tema Bingkai",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Dikelompokkan berdasarkan orientasi Landscape & Portrait",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Tutup pemilih tema",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ThemeOrientationFilter.entries.forEach { opt ->
+                        val count = when (opt) {
+                            ThemeOrientationFilter.ALL -> themes.size
+                            ThemeOrientationFilter.LANDSCAPE -> landscapeThemes.size
+                            ThemeOrientationFilter.PORTRAIT -> portraitThemes.size
+                            ThemeOrientationFilter.SQUARE -> squareThemes.size
+                        }
+                        FilterChip(
+                            selected = filter == opt,
+                            onClick = { filter = opt },
+                            label = { Text("${opt.label} ($count)") },
+                            modifier = Modifier.testTag("booth_dialog_filter_${opt.name.lowercase()}")
+                        )
+                    }
+                }
+
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 152.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                ) {
+                    when (filter) {
+                        ThemeOrientationFilter.ALL -> {
+                            if (landscapeThemes.isNotEmpty()) {
+                                item(key = "dlg_hdr_landscape", span = { GridItemSpan(maxLineSpan) }) {
+                                    Text(
+                                        text = "Tema Landscape (${landscapeThemes.size})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = EditorialGold,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                gridItems(landscapeThemes, key = { it.id }) { theme ->
+                                    ThemePreviewMiniCard(
+                                        theme = theme,
+                                        isSelected = theme.id == activeThemeId,
+                                        onClick = { onSelectTheme(theme.id) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                            if (portraitThemes.isNotEmpty()) {
+                                item(key = "dlg_hdr_portrait", span = { GridItemSpan(maxLineSpan) }) {
+                                    Text(
+                                        text = "Tema Portrait (${portraitThemes.size})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = EditorialGold,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(top = 6.dp)
+                                    )
+                                }
+                                gridItems(portraitThemes, key = { it.id }) { theme ->
+                                    ThemePreviewMiniCard(
+                                        theme = theme,
+                                        isSelected = theme.id == activeThemeId,
+                                        onClick = { onSelectTheme(theme.id) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                            if (squareThemes.isNotEmpty()) {
+                                item(key = "dlg_hdr_square", span = { GridItemSpan(maxLineSpan) }) {
+                                    Text(
+                                        text = "Tema Persegi 1:1 (${squareThemes.size})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = EditorialGold,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(top = 6.dp)
+                                    )
+                                }
+                                gridItems(squareThemes, key = { it.id }) { theme ->
+                                    ThemePreviewMiniCard(
+                                        theme = theme,
+                                        isSelected = theme.id == activeThemeId,
+                                        onClick = { onSelectTheme(theme.id) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        }
+                        ThemeOrientationFilter.LANDSCAPE -> {
+                            gridItems(landscapeThemes, key = { it.id }) { theme ->
+                                ThemePreviewMiniCard(
+                                    theme = theme,
+                                    isSelected = theme.id == activeThemeId,
+                                    onClick = { onSelectTheme(theme.id) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                        ThemeOrientationFilter.PORTRAIT -> {
+                            gridItems(portraitThemes, key = { it.id }) { theme ->
+                                ThemePreviewMiniCard(
+                                    theme = theme,
+                                    isSelected = theme.id == activeThemeId,
+                                    onClick = { onSelectTheme(theme.id) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                        ThemeOrientationFilter.SQUARE -> {
+                            gridItems(squareThemes, key = { it.id }) { theme ->
+                                ThemePreviewMiniCard(
+                                    theme = theme,
+                                    isSelected = theme.id == activeThemeId,
+                                    onClick = { onSelectTheme(theme.id) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
