@@ -435,7 +435,8 @@ fun LensaBoothApp(viewModel: BoothViewModel) {
                                 onSelectTheme = viewModel::selectTheme,
                                 onImportSchoolLogo = viewModel::importSchoolLogo,
                                 onCreateCustomTheme = viewModel::createCustomThemeFromPng,
-                                onDeleteCustomTheme = viewModel::deleteCustomTheme
+                                onDeleteTheme = viewModel::deleteTheme,
+                                onRestoreDefaultThemes = viewModel::restoreDefaultThemes
                             )
                         }
 

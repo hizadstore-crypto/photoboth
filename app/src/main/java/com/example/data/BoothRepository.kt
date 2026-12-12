@@ -55,16 +55,22 @@ class BoothRepository(
         photoDao.observePhotoById(photoId)
 
     suspend fun ensureSeeded() {
+        val deletedIds = settingsRepository.settingsFlow.first().deletedDefaultThemeIds
+        val initialThemes = DefaultThemes.buildInitialThemes()
+            .filterNot { it.id in deletedIds }
         // Insert any newly added built-in themes using IGNORE so existing user edits stay untouched
-        themeDao.insertThemes(DefaultThemes.buildInitialThemes())
+        if (initialThemes.isNotEmpty()) {
+            themeDao.insertThemes(initialThemes)
+        }
         val active = sessionDao.getActiveSession()
         if (active == null) {
             val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            val firstThemeId = themeDao.getAllThemesOnce().firstOrNull()?.id ?: "theme_01"
             sessionDao.insertSession(
                 BoothSessionEntity(
                     eventName = "Pameran Fotografi Sekolah 2026 - Hari 1",
                     dateLabel = today,
-                    activeThemeId = "theme_01",
+                    activeThemeId = firstThemeId,
                     isActive = true
                 )
             )
@@ -237,7 +243,49 @@ class BoothRepository(
     }
 
     suspend fun deleteCustomTheme(themeId: String) {
-        themeDao.deleteCustomTheme(themeId)
+        deleteTheme(themeId)
+    }
+
+    suspend fun deleteTheme(themeId: String): Result<String> {
+        val allThemes = themeDao.getAllThemesOnce()
+        val target = allThemes.firstOrNull { it.id == themeId }
+            ?: return Result.failure(IllegalStateException("Tema tidak ditemukan."))
+        if (allThemes.size <= 1) {
+            return Result.failure(IllegalStateException("Minimal harus ada 1 tema aktif yang tersisa."))
+        }
+
+        if (!target.isCustom) {
+            settingsRepository.updateSettings { current ->
+                current.copy(deletedDefaultThemeIds = current.deletedDefaultThemeIds + themeId)
+            }
+        }
+        themeDao.deleteThemeById(themeId)
+
+        if (target.isCustom) {
+            target.framePngPath?.takeIf { it.isNotBlank() }?.let { runCatching { File(it).delete() } }
+            target.logoPath?.takeIf { it.isNotBlank() }?.let { runCatching { File(it).delete() } }
+        }
+
+        val active = sessionDao.getActiveSession()
+        if (active != null && active.activeThemeId == themeId) {
+            val fallbackId = allThemes.firstOrNull { it.id != themeId }?.id
+            if (fallbackId != null) {
+                sessionDao.updateActiveTheme(active.id, fallbackId)
+            }
+        }
+        return Result.success(target.name)
+    }
+
+    suspend fun restoreDefaultThemes(): Int {
+        val currentDeleted = settingsRepository.settingsFlow.first().deletedDefaultThemeIds
+        settingsRepository.updateSettings { it.copy(deletedDefaultThemeIds = emptySet()) }
+        val defaults = DefaultThemes.buildInitialThemes()
+        val existingIds = themeDao.getAllThemesOnce().map { it.id }.toSet()
+        val toRestore = defaults.filter { it.id !in existingIds }
+        if (toRestore.isNotEmpty()) {
+            themeDao.insertThemes(toRestore)
+        }
+        return currentDeleted.size.coerceAtLeast(toRestore.size)
     }
 
     suspend fun copyUriToInternalAsset(uri: Uri, prefix: String): File? = withContext(Dispatchers.IO) {

@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.CameraSource
 import com.example.data.model.OperationMode
@@ -54,7 +55,8 @@ data class BoothSettings(
     val useFrontCamera: Boolean = false,
     val remoteShutterEnabled: Boolean = false,
     val remoteShutterPort: Int = 8088,
-    val bluetoothVolumeShutterEnabled: Boolean = true
+    val bluetoothVolumeShutterEnabled: Boolean = true,
+    val deletedDefaultThemeIds: Set<String> = emptySet()
 )
 
 class SettingsRepository(private val context: Context) {
@@ -94,6 +96,7 @@ class SettingsRepository(private val context: Context) {
         val REMOTE_SHUTTER_ENABLED = booleanPreferencesKey("remote_shutter_enabled")
         val REMOTE_SHUTTER_PORT = intPreferencesKey("remote_shutter_port")
         val BLUETOOTH_VOLUME_SHUTTER = booleanPreferencesKey("bluetooth_volume_shutter")
+        val DELETED_DEFAULT_THEME_IDS = stringSetPreferencesKey("deleted_default_theme_ids")
     }
 
     val settingsFlow: Flow<BoothSettings> = context.boothSettingsDataStore.data.map { prefs ->
@@ -141,7 +144,8 @@ class SettingsRepository(private val context: Context) {
             useFrontCamera = prefs[Keys.USE_FRONT_CAMERA] ?: false,
             remoteShutterEnabled = prefs[Keys.REMOTE_SHUTTER_ENABLED] ?: false,
             remoteShutterPort = prefs[Keys.REMOTE_SHUTTER_PORT] ?: 8088,
-            bluetoothVolumeShutterEnabled = prefs[Keys.BLUETOOTH_VOLUME_SHUTTER] ?: true
+            bluetoothVolumeShutterEnabled = prefs[Keys.BLUETOOTH_VOLUME_SHUTTER] ?: true,
+            deletedDefaultThemeIds = prefs[Keys.DELETED_DEFAULT_THEME_IDS] ?: emptySet()
         )
     }
 
@@ -191,7 +195,8 @@ class SettingsRepository(private val context: Context) {
                 useFrontCamera = prefs[Keys.USE_FRONT_CAMERA] ?: false,
                 remoteShutterEnabled = prefs[Keys.REMOTE_SHUTTER_ENABLED] ?: false,
                 remoteShutterPort = prefs[Keys.REMOTE_SHUTTER_PORT] ?: 8088,
-                bluetoothVolumeShutterEnabled = prefs[Keys.BLUETOOTH_VOLUME_SHUTTER] ?: true
+                bluetoothVolumeShutterEnabled = prefs[Keys.BLUETOOTH_VOLUME_SHUTTER] ?: true,
+                deletedDefaultThemeIds = prefs[Keys.DELETED_DEFAULT_THEME_IDS] ?: emptySet()
             )
             val updated = transform(current)
             prefs[Keys.CAMERA_SOURCE] = updated.cameraSource.name
@@ -228,6 +233,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.REMOTE_SHUTTER_ENABLED] = updated.remoteShutterEnabled
             prefs[Keys.REMOTE_SHUTTER_PORT] = updated.remoteShutterPort
             prefs[Keys.BLUETOOTH_VOLUME_SHUTTER] = updated.bluetoothVolumeShutterEnabled
+            prefs[Keys.DELETED_DEFAULT_THEME_IDS] = updated.deletedDefaultThemeIds
         }
     }
 }

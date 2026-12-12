@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -105,14 +106,17 @@ fun ThemeManagerScreen(
         slots: List<TemplateSlot>,
         duplicateDualStrip: Boolean
     ) -> Unit,
-    onDeleteCustomTheme: (String) -> Unit
+    onDeleteTheme: (String) -> Unit,
+    onRestoreDefaultThemes: () -> Unit
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
+    var themePendingDelete by remember { mutableStateOf<BoothThemeEntity?>(null) }
     var orientationFilter by remember { mutableStateOf(ThemeOrientationFilter.ALL) }
 
     val landscapeThemes = remember(uiState.themes) { uiState.themes.filter { it.isLandscapeTheme } }
     val portraitThemes = remember(uiState.themes) { uiState.themes.filter { it.isPortraitTheme } }
     val squareThemes = remember(uiState.themes) { uiState.themes.filter { it.isSquareTheme } }
+    val deletedDefaultsCount = uiState.settings.deletedDefaultThemeIds.size
 
     val schoolLogoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -177,6 +181,21 @@ fun ThemeManagerScreen(
             }
         }
 
+        if (deletedDefaultsCount > 0) {
+            OutlinedButton(
+                onClick = onRestoreDefaultThemes,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("themes_restore_defaults_button"),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(18.dp), tint = EditorialGold)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Pulihkan Tema Bawaan ($deletedDefaultsCount terhapus)", color = EditorialGold)
+            }
+        }
+
         if (uiState.settings.schoolLogoPath.isNotBlank()) {
             Surface(
                 shape = MaterialTheme.shapes.small,
@@ -236,8 +255,9 @@ fun ThemeManagerScreen(
                             ThemeGridItem(
                                 theme = theme,
                                 isSelected = theme.id == uiState.activeTheme?.id,
+                                canDelete = uiState.themes.size > 1,
                                 onSelectTheme = onSelectTheme,
-                                onDeleteCustomTheme = onDeleteCustomTheme
+                                onRequestDeleteTheme = { themePendingDelete = theme }
                             )
                         }
                     }
@@ -252,8 +272,9 @@ fun ThemeManagerScreen(
                             ThemeGridItem(
                                 theme = theme,
                                 isSelected = theme.id == uiState.activeTheme?.id,
+                                canDelete = uiState.themes.size > 1,
                                 onSelectTheme = onSelectTheme,
-                                onDeleteCustomTheme = onDeleteCustomTheme
+                                onRequestDeleteTheme = { themePendingDelete = theme }
                             )
                         }
                     }
@@ -268,8 +289,9 @@ fun ThemeManagerScreen(
                             ThemeGridItem(
                                 theme = theme,
                                 isSelected = theme.id == uiState.activeTheme?.id,
+                                canDelete = uiState.themes.size > 1,
                                 onSelectTheme = onSelectTheme,
-                                onDeleteCustomTheme = onDeleteCustomTheme
+                                onRequestDeleteTheme = { themePendingDelete = theme }
                             )
                         }
                     }
@@ -279,8 +301,9 @@ fun ThemeManagerScreen(
                         ThemeGridItem(
                             theme = theme,
                             isSelected = theme.id == uiState.activeTheme?.id,
+                            canDelete = uiState.themes.size > 1,
                             onSelectTheme = onSelectTheme,
-                            onDeleteCustomTheme = onDeleteCustomTheme
+                            onRequestDeleteTheme = { themePendingDelete = theme }
                         )
                     }
                 }
@@ -289,8 +312,9 @@ fun ThemeManagerScreen(
                         ThemeGridItem(
                             theme = theme,
                             isSelected = theme.id == uiState.activeTheme?.id,
+                            canDelete = uiState.themes.size > 1,
                             onSelectTheme = onSelectTheme,
-                            onDeleteCustomTheme = onDeleteCustomTheme
+                            onRequestDeleteTheme = { themePendingDelete = theme }
                         )
                     }
                 }
@@ -299,8 +323,9 @@ fun ThemeManagerScreen(
                         ThemeGridItem(
                             theme = theme,
                             isSelected = theme.id == uiState.activeTheme?.id,
+                            canDelete = uiState.themes.size > 1,
                             onSelectTheme = onSelectTheme,
-                            onDeleteCustomTheme = onDeleteCustomTheme
+                            onRequestDeleteTheme = { themePendingDelete = theme }
                         )
                     }
                 }
@@ -327,6 +352,42 @@ fun ThemeManagerScreen(
                     slots,
                     dualMirror
                 )
+            }
+        )
+    }
+
+    themePendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { themePendingDelete = null },
+            title = { Text("Hapus Tema?") },
+            text = {
+                Text(
+                    if (target.isCustom) {
+                        "Tema kustom \"${target.name}\" akan dihapus permanen."
+                    } else {
+                        "Tema bawaan \"${target.name}\" akan dihapus dari daftar. Anda bisa memulihkannya lagi kapan saja lewat tombol Pulihkan Tema Bawaan."
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        themePendingDelete = null
+                        onDeleteTheme(target.id)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = StatusCrimson,
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier.testTag("theme_confirm_delete_button")
+                ) {
+                    Text("Hapus")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { themePendingDelete = null }) {
+                    Text("Batal")
+                }
             }
         )
     }
@@ -362,8 +423,9 @@ private fun ThemeGroupHeader(
 private fun ThemeGridItem(
     theme: BoothThemeEntity,
     isSelected: Boolean,
+    canDelete: Boolean,
     onSelectTheme: (String) -> Unit,
-    onDeleteCustomTheme: (String) -> Unit
+    onRequestDeleteTheme: () -> Unit
 ) {
     Column(horizontalAlignment = Alignment.End) {
         ThemePreviewMiniCard(
@@ -372,15 +434,28 @@ private fun ThemeGridItem(
             onClick = { onSelectTheme(theme.id) },
             modifier = Modifier.fillMaxWidth()
         )
-        if (theme.isCustom) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (theme.isCustom) "Kustom" else "Bawaan",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 6.dp)
+            )
             IconButton(
-                onClick = { onDeleteCustomTheme(theme.id) },
-                modifier = Modifier.size(48.dp)
+                onClick = onRequestDeleteTheme,
+                enabled = canDelete,
+                modifier = Modifier
+                    .size(48.dp)
+                    .testTag("theme_delete_button_${theme.id}")
             ) {
                 Icon(
                     imageVector = Icons.Default.Delete,
-                    contentDescription = "Hapus tema kustom",
-                    tint = StatusCrimson,
+                    contentDescription = "Hapus tema ${theme.name}",
+                    tint = if (canDelete) StatusCrimson else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
                     modifier = Modifier.size(18.dp)
                 )
             }

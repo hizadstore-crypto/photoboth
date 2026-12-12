@@ -129,6 +129,12 @@ interface ThemeDao {
     @Update
     suspend fun updateTheme(theme: BoothThemeEntity)
 
+    @Query("SELECT * FROM themes ORDER BY isCustom DESC, id ASC")
+    suspend fun getAllThemesOnce(): List<BoothThemeEntity>
+
     @Query("DELETE FROM themes WHERE id = :themeId AND isCustom = 1")
     suspend fun deleteCustomTheme(themeId: String)
+
+    @Query("DELETE FROM themes WHERE id = :themeId")
+    suspend fun deleteThemeById(themeId: String)
 }

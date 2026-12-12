@@ -871,10 +871,24 @@ class BoothViewModel(
         }
     }
 
-    fun deleteCustomTheme(themeId: String) {
+    fun deleteTheme(themeId: String) {
         viewModelScope.launch {
-            repository.deleteCustomTheme(themeId)
-            _events.emit(BoothEvent.ShowMessage("Tema kustom dihapus"))
+            repository.deleteTheme(themeId).onSuccess { deletedName ->
+                _events.emit(BoothEvent.ShowMessage("Tema \"$deletedName\" dihapus"))
+            }.onFailure { err ->
+                _events.emit(BoothEvent.ShowMessage(err.localizedMessage ?: "Gagal menghapus tema."))
+            }
+        }
+    }
+
+    fun restoreDefaultThemes() {
+        viewModelScope.launch {
+            val count = repository.restoreDefaultThemes()
+            _events.emit(
+                BoothEvent.ShowMessage(
+                    if (count > 0) "$count tema bawaan dipulihkan" else "Semua tema bawaan sudah tersedia"
+                )
+            )
         }
     }
 

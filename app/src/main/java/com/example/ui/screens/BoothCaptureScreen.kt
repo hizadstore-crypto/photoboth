@@ -49,6 +49,7 @@ import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -97,17 +98,26 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -1074,16 +1084,33 @@ private fun SonyPcRemoteLiveViewStage(
             .fillMaxSize()
             .background(Color.Black)
     ) {
+        val targetAspectRatio = aspectRatioPreset.outputWidth.toFloat() / aspectRatioPreset.outputHeight.toFloat()
         if (liveViewFrame != null) {
             val imageBitmap = remember(liveViewFrame) { liveViewFrame.asImageBitmap() }
+            // Optical blur across the outer deadzone area outside the active frame
+            Image(
+                bitmap = imageBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .blur(18.dp)
+            )
+            // Sharp live view strictly inside the active frame crop area
             Image(
                 bitmap = imageBitmap,
                 contentDescription = "Live View $deviceTitle",
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(
+                        GenericShape { sz, _ ->
+                            addRect(calculateViewfinderCropRect(sz.width, sz.height, targetAspectRatio))
+                        }
+                    )
             )
             ViewfinderCropGuide(
-                aspectRatio = aspectRatioPreset.outputWidth.toFloat() / aspectRatioPreset.outputHeight.toFloat(),
+                aspectRatio = targetAspectRatio,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -1451,55 +1478,166 @@ private fun CameraXLivePreview(
     }
 }
 
+private fun calculateViewfinderCropRect(
+    canvasWidth: Float,
+    canvasHeight: Float,
+    aspectRatio: Float
+): Rect {
+    val margin = min(canvasWidth, canvasHeight) * 0.06f
+    val availW = (canvasWidth - margin * 2f).coerceAtLeast(1f)
+    val availH = (canvasHeight - margin * 2f).coerceAtLeast(1f)
+
+    val frameW: Float
+    val frameH: Float
+    if (availW / availH > aspectRatio) {
+        frameH = availH
+        frameW = frameH * aspectRatio
+    } else {
+        frameW = availW
+        frameH = frameW / aspectRatio
+    }
+
+    val left = (canvasWidth - frameW) / 2f
+    val top = (canvasHeight - frameH) / 2f
+    return Rect(left, top, left + frameW, top + frameH)
+}
+
 @Composable
 private fun ViewfinderCropGuide(
     aspectRatio: Float,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier) {
-        val margin = min(size.width, size.height) * 0.06f
-        val availW = (size.width - margin * 2f).coerceAtLeast(1f)
-        val availH = (size.height - margin * 2f).coerceAtLeast(1f)
+    val textMeasurer = rememberTextMeasurer()
+    val deadzoneTextLayout = remember(textMeasurer) {
+        textMeasurer.measure(
+            text = "DEADZONE",
+            style = TextStyle(
+                color = Color.White.copy(alpha = 0.90f),
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp
+            )
+        )
+    }
 
-        val frameW: Float
-        val frameH: Float
-        if (availW / availH > aspectRatio) {
-            frameH = availH
-            frameW = frameH * aspectRatio
-        } else {
-            frameW = availW
-            frameH = frameW / aspectRatio
+    Canvas(modifier = modifier) {
+        val cropRect = calculateViewfinderCropRect(size.width, size.height, aspectRatio)
+        val left = cropRect.left
+        val top = cropRect.top
+        val right = cropRect.right
+        val bottom = cropRect.bottom
+        val frameW = cropRect.width
+        val frameH = cropRect.height
+
+        // 1. Deadzone frosted dark mask + diagonal hatch lines outside the active crop frame
+        clipRect(
+            left = left,
+            top = top,
+            right = right,
+            bottom = bottom,
+            clipOp = ClipOp.Difference
+        ) {
+            drawRect(
+                color = Color.Black.copy(alpha = 0.60f),
+                topLeft = Offset.Zero,
+                size = size
+            )
+
+            val step = 12.dp.toPx()
+            val hatchStroke = 1.2.dp.toPx()
+            val hatchColor = Color.White.copy(alpha = 0.16f)
+            var x = -size.height
+            while (x < size.width + size.height) {
+                drawLine(
+                    color = hatchColor,
+                    start = Offset(x, 0f),
+                    end = Offset(x + size.height, size.height),
+                    strokeWidth = hatchStroke
+                )
+                x += step
+            }
         }
 
-        val left = (size.width - frameW) / 2f
-        val top = (size.height - frameH) / 2f
-        val right = left + frameW
-        val bottom = top + frameH
+        // Draw crisp DEADZONE pill indicator in the largest unobscured deadzone margin
+        val pillPadH = 8.dp.toPx()
+        val pillPadV = 4.dp.toPx()
+        val pillW = deadzoneTextLayout.size.width + pillPadH * 2f
+        val pillH = deadzoneTextLayout.size.height + pillPadV * 2f
+        val sideRoom = left
+        val bottomRoom = size.height - bottom
+        val pillPos: Offset? = when {
+            sideRoom >= pillW + 12.dp.toPx() -> {
+                Offset(
+                    x = (sideRoom - pillW) / 2f,
+                    y = (size.height - pillH) / 2f
+                )
+            }
+            bottomRoom >= pillH + 12.dp.toPx() -> {
+                Offset(
+                    x = left.coerceAtLeast(12.dp.toPx()),
+                    y = bottom + 6.dp.toPx()
+                )
+            }
+            else -> null
+        }
+        if (pillPos != null) {
+            drawRoundRect(
+                color = Color.Black.copy(alpha = 0.72f),
+                topLeft = pillPos,
+                size = Size(pillW, pillH),
+                cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+            )
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.45f),
+                topLeft = pillPos,
+                size = Size(pillW, pillH),
+                cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
+                style = Stroke(width = 1.dp.toPx())
+            )
+            drawText(
+                textLayoutResult = deadzoneTextLayout,
+                topLeft = Offset(pillPos.x + pillPadH, pillPos.y + pillPadV)
+            )
+        }
 
-        // Subtle frame outline
+        // 2. Bold pure white frame border with subtle dark outer halo for maximum contrast
+        val borderShadowStroke = 6.dp.toPx()
+        val boldWhiteStroke = 3.5.dp.toPx()
         drawRect(
-            color = Color.White.copy(alpha = 0.25f),
+            color = Color.Black.copy(alpha = 0.45f),
             topLeft = Offset(left, top),
             size = Size(frameW, frameH),
-            style = Stroke(width = 1.5f)
+            style = Stroke(width = borderShadowStroke)
+        )
+        drawRect(
+            color = Color.White,
+            topLeft = Offset(left, top),
+            size = Size(frameW, frameH),
+            style = Stroke(width = boldWhiteStroke)
         )
 
-        // Crisp golden corner brackets
+        // Extra-bold pure white corner brackets
         val corner = min(frameW, frameH) * 0.08f
-        val stroke = 4f
-        val gold = EditorialGold.copy(alpha = 0.85f)
-        // Top-left
-        drawLine(gold, Offset(left, top), Offset(left + corner, top), stroke)
-        drawLine(gold, Offset(left, top), Offset(left, top + corner), stroke)
-        // Top-right
-        drawLine(gold, Offset(right - corner, top), Offset(right, top), stroke)
-        drawLine(gold, Offset(right, top), Offset(right, top + corner), stroke)
-        // Bottom-left
-        drawLine(gold, Offset(left, bottom - corner), Offset(left, bottom), stroke)
-        drawLine(gold, Offset(left, bottom), Offset(left + corner, bottom), stroke)
-        // Bottom-right
-        drawLine(gold, Offset(right - corner, bottom), Offset(right, bottom), stroke)
-        drawLine(gold, Offset(right, bottom - corner), Offset(right, bottom), stroke)
+        val cornerHaloStroke = 8.5.dp.toPx()
+        val cornerWhiteStroke = 6.dp.toPx()
+        val haloColor = Color.Black.copy(alpha = 0.45f)
+
+        val cornerSegments = listOf(
+            Offset(left, top) to Offset(left + corner, top),
+            Offset(left, top) to Offset(left, top + corner),
+            Offset(right - corner, top) to Offset(right, top),
+            Offset(right, top) to Offset(right, top + corner),
+            Offset(left, bottom - corner) to Offset(left, bottom),
+            Offset(left, bottom) to Offset(left + corner, bottom),
+            Offset(right - corner, bottom) to Offset(right, bottom),
+            Offset(right, bottom - corner) to Offset(right, bottom)
+        )
+        cornerSegments.forEach { (start, end) ->
+            drawLine(haloColor, start, end, cornerHaloStroke, cap = StrokeCap.Square)
+        }
+        cornerSegments.forEach { (start, end) ->
+            drawLine(Color.White, start, end, cornerWhiteStroke, cap = StrokeCap.Square)
+        }
     }
 }
 
